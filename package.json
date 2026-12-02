@@ -1,0 +1,38 @@
+{
+  "name": "@openscout/svb",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "SVB (Scout Vercel Board): self-hosted, Vercel-deployable fleet control console for OpenScout CLI powered by @vercel/board.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openscout-app/svb.git"
+  },
+  "homepage": "https://github.com/openscout-app/svb#readme",
+  "bin": {
+    "svb": "./bin/svb.mjs"
+  },
+  "files": [
+    "api",
+    "bin",
+    "lib",
+    "public",
+    "scripts",
+    "vercel.json",
+    "AGENTS.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "start": "node scripts/dev-server.mjs",
+    "sync:host": "node scripts/scout-host-sync.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@vercel/board": "^0.52.0"
+  }
+}
