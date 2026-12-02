@@ -6,6 +6,8 @@
  * sync machines into `scout/control`, or deploy a protected console to Vercel
  * without manually copying API tokens around.
  */
+import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -13,6 +15,27 @@ import { readVercelCliSession, runVercel } from "../lib/vercel-cli.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VERCEL_API = "https://api.vercel.com";
+const DEPLOY_ENTRIES = ["api", "lib", "public", "scripts", "package.json", "vercel.json"];
+
+function prepareDeployDir(projectName) {
+  const isCheckout = existsSync(join(ROOT, ".git"));
+  if (isCheckout) return ROOT;
+  const safeName = projectName.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "scout-board-console";
+  const stageDir = join(
+    process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+    "svb",
+    "projects",
+    safeName,
+  );
+  mkdirSync(stageDir, { recursive: true });
+  for (const entry of DEPLOY_ENTRIES) {
+    const src = join(ROOT, entry);
+    if (existsSync(src)) {
+      cpSync(src, join(stageDir, entry), { recursive: true, force: true });
+    }
+  }
+  return stageDir;
+}
 
 function printHelp() {
   console.log(`SVB (Scout Vercel Board)
@@ -136,9 +159,10 @@ async function cmdDeploy(args) {
 
   const scopeArgs = ["--scope", team];
   const authArgs = session.tokenSource === "env" ? ["--token", session.token] : [];
+  const deployCwd = prepareDeployDir(project);
 
   console.log(`[svb] Linking Vercel project "${project}" on team "${team}"...`);
-  const link = runVercel(["link", "--yes", "--project", project, ...scopeArgs, ...authArgs], { cwd: ROOT });
+  const link = runVercel(["link", "--yes", "--project", project, ...scopeArgs, ...authArgs], { cwd: deployCwd });
   if (link.status !== 0) process.exit(link.status ?? 1);
 
   console.log("[svb] Configuring encrypted production environment variables...");
@@ -150,7 +174,7 @@ async function cmdDeploy(args) {
 
   for (const [key, val] of envVars) {
     const add = runVercel(["env", "add", key, "production", "--force", ...scopeArgs, ...authArgs], {
-      cwd: ROOT,
+      cwd: deployCwd,
       input: val,
       capture: true,
     });
@@ -185,7 +209,7 @@ async function cmdDeploy(args) {
   }
 
   console.log("[svb] Deploying production console to Vercel...");
-  const deploy = runVercel(["deploy", "--prod", "--yes", ...scopeArgs, ...authArgs], { cwd: ROOT });
+  const deploy = runVercel(["deploy", "--prod", "--yes", ...scopeArgs, ...authArgs], { cwd: deployCwd });
   process.exit(deploy.status ?? 0);
 }
 

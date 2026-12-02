@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/assets/readme-hero.svg" alt="SVB — Scout Vercel Board, a self-hosted fleet console" width="1200">
+</p>
+
 # SVB (Scout Vercel Board)
 
 Self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https://github.com/openscout-app/scout), powered by `@vercel/board`'s native `scout/control` channel.
@@ -14,16 +18,13 @@ Self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https:/
 Requires Node.js 22.18+ (`node:sqlite` for local `@vercel/board`).
 
 ```bash
-git clone https://github.com/openscout-app/svb.git
-cd svb
-npm install
+# Try the local demo — no credentials required
+npx @openscout/svb --local
+# Open http://127.0.0.1:43220
 
-# Sign in with Vercel CLI (skip this if you already ran `vercel login`)
-npx svb login
-
-# Run locally against your live Vercel Boards (or `npx svb --local` for zero-credential demo)
-npx svb --team <your-vercel-team> --boards mesh-health
-# -> http://127.0.0.1:43220
+# Or sign in and connect to your Vercel Board
+npx @openscout/svb login
+npx @openscout/svb --team <your-vercel-team> --boards mesh-health
 ```
 
 ## 2. Deploy to Vercel in one command
@@ -31,7 +32,7 @@ npx svb --team <your-vercel-team> --boards mesh-health
 `svb deploy` uses your Vercel CLI session to link the project, push encrypted production env vars (`VERCEL_TOKEN`, `VERCEL_TEAM`, optional `VERCEL_BOARDS`), enable **Vercel Authentication** (the native "Log in with Vercel" door), and deploy to production:
 
 ```bash
-npx svb deploy --team <your-vercel-team> --boards mesh-health
+npx @openscout/svb deploy --team <your-vercel-team> --boards mesh-health
 ```
 
 If you used the **Deploy with Vercel** button above without entering environment variables up front, the deployed app shows a clean setup card with the exact Vercel CLI commands to finish connecting your team.
@@ -49,7 +50,7 @@ scout board connect --team <your-vercel-team> --board "mesh-health"
 Check the machine into `scout/control` (publishing live hardware specs, coding harnesses, and channel convergence automatically using your Vercel CLI login):
 
 ```bash
-npx svb sync --team <your-vercel-team> --board "mesh-health" --watch --apply-scout
+npx @openscout/svb sync --team <your-vercel-team> --board "mesh-health" --watch --apply-scout
 ```
 
 When a machine sleeps or stops (`SIGINT`/`SIGTERM` or `--sleep`), it marks `state: "asleep"`. Any channel changes you toggle in the console while it is asleep are picked up automatically on wake.
@@ -71,6 +72,15 @@ secret run VERCEL_BOARD_TOKEN -- sh -c '
 ```
 
 ## How it works
+
+```text
+  Browser                     Vercel                         Machines
+  ┌─────────────┐       ┌──────────────────────┐       ┌──────────────────┐
+  │ SVB console │◄─────►│ @vercel/board        │◄─────►│ svb sync + Scout │
+  │             │       │ scout/control        │       │ host state       │
+  └─────────────┘       └──────────────────────┘       └──────────────────┘
+```
+
 
 | `@vercel/board` primitive | How SVB uses it |
 | --- | --- |
