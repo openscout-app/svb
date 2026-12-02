@@ -10,12 +10,18 @@
 
 A self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https://github.com/openscout-app/scout), built directly on `@vercel/board`'s native `scout/control` channel.
 
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopenscout-app%2Fsvb&project-name=scout-board-console&repository-name=svb)
+
+## Why SVB
+
+Running coding agents across a few Macs and Linux VMs creates a simple operational gap. You want one place to see which machines are online, what specs and coding harnesses each host has (`claude`, `codex`, `opencode`, `pi`), and which channels each computer follows, without standing up a separate database, relay server, or custom auth layer.
+
+[Vercel Boards](https://vercel.com) (`@vercel/board`) already gives your team durable channels, server-validated JSON schemas, optimistic revision checks, and Vercel Authentication. SVB uses a Board's native `scout/control` channel as the control plane itself. Each connected machine publishes its own `scout-host@2` card and reconciles channel changes automatically on wake, so the entire console deploys as one small Vercel project with a single runtime dependency (`@vercel/board`).
+
 - **One runtime dependency:** `@vercel/board`. Zero external database, zero Cloudflare, zero mesh RPC.
 - **Auth handled by Vercel CLI:** `svb` reuses your existing `vercel login` session for local runs, host sync, and production deploys.
 - **Native Vercel login door:** `svb deploy` automatically enables Vercel Authentication so only your Vercel team can open the console.
-- **Live machine specs & convergence:** inspect every connected Mac and Linux host (OS, CPU, RAM, Node, Scout version, installed coding harnesses) and toggle channel policies with optimistic revision CAS.
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopenscout-app%2Fsvb&project-name=scout-board-console&repository-name=svb)
+- **Live machine specs and convergence:** inspect every connected Mac and Linux host (OS, CPU, RAM, Node, Scout version, installed coding harnesses) and toggle channel policies with optimistic revision CAS.
 
 ## Getting started
 
