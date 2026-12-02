@@ -9,11 +9,11 @@
   "description": "SVB (Scout Vercel Board): self-hosted, Vercel-deployable fleet control console for OpenScout CLI powered by @vercel/board.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/openscout-app/svb.git"
+    "url": "git+https://github.com/openscout-app/svb.git"
   },
   "homepage": "https://github.com/openscout-app/svb#readme",
   "bin": {
-    "svb": "./bin/svb.mjs"
+    "svb": "bin/svb.mjs"
   },
   "files": [
     "api",
