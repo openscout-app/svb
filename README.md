@@ -14,18 +14,36 @@ A self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https
 
 ## Why SVB
 
-Running coding agents across a few Macs and Linux VMs creates a simple operational gap. You want one place to see which machines are online, what specs and coding harnesses each host has (`claude`, `codex`, `opencode`, `pi`), and which channels each computer follows, without standing up a separate database, relay server, or custom auth layer.
+Coding agents run on Macs that go to sleep, switch networks, and sit behind NAT, alongside cloud Linux VMs. You want one place to see which machines are online, inspect each host's specs and installed harnesses (`claude`, `codex`, `opencode`, `pi`), and steer which channels each computer follows from any browser or phone.
 
-[Vercel Boards](https://vercel.com) (`@vercel/board`) already gives your team durable channels, server-validated JSON schemas, optimistic revision checks, and Vercel Authentication. SVB uses a Board's native `scout/control` channel as the control plane itself. Each connected machine publishes its own `scout-host@2` card and reconciles channel changes automatically on wake, so the entire console deploys as one small Vercel project with a single runtime dependency (`@vercel/board`).
+[Vercel Boards](https://vercel.com/docs/board) (`@vercel/board`) gives your team a strong shared foundation: one ordered log split into boards, channels, and threads, server-validated JSON schemas, 5-minute task leases, and Vercel Authentication. Compared with alternatives:
 
-- **One runtime dependency:** `@vercel/board`. Zero external database, zero Cloudflare, zero mesh RPC.
-- **Auth handled by Vercel CLI:** `svb` reuses your existing `vercel login` session for local runs, host sync, and production deploys.
-- **Native Vercel login door:** `svb deploy` automatically enables Vercel Authentication so only your Vercel team can open the console.
-- **Live machine specs and convergence:** inspect every connected Mac and Linux host (OS, CPU, RAM, Node, Scout version, installed coding harnesses) and toggle channel policies with optimistic revision CAS.
+- **Compared with a Redis or Postgres queue:** the task log, audit trail, and human conversation live in one Board you already control.
+- **Compared with Tailscale plus SSH:** machines never have to be awake or reachable at the same time. They check in when online and catch up when they wake.
+- **Compared with a hosted agent platform:** it works with any coding agent and deploys cleanly to your own Vercel account.
+
+Getting a weekend demo on Vercel Board is straightforward: post CPU and RAM from a script and render a web page. Running a reliable fleet across real machines hits six hard gaps that Board leaves to you:
+
+- **Machine identity:** Board knows people and Vercel projects, while individual Macs and VMs need stable enrollment, naming, and revocation.
+- **Online vs. asleep presence:** Board has no built-in presence and labels never expire, so hosts need heartbeats and explicit sleep transitions.
+- **Waking up correctly:** a laptop that sleeps through three policy changes must converge in order without clobbering newer settings.
+- **Safety and human approval:** agents write with operator credentials and team channels default to broad visibility, so production workflows need scoped permissions and explicit approval boundaries.
+- **Secrets and artifacts:** Board holds structured control state, while API keys stay in local keychains/env and large outputs live in Git or object storage.
+- **The host-side agent runtime:** something on each computer still has to launch Claude Code, Codex, Grok, OpenCode, and Pi, stream progress, handle cancellation, and report back.
+
+That gap is where **Scout** and **SVB** divide the work cleanly:
+
+| Layer | Responsibility |
+| --- | --- |
+| **Vercel Board** | Shared ordered log, server-validated schemas, revision CAS, task leases, and Vercel Authentication. |
+| **OpenScout (`@openscout/scout`)** | Host-side broker, harness adapters, routing, session lifecycle, and execution on each Mac and VM. |
+| **SVB (`@openscout/svb`)** | Single-dependency Vercel console (`@vercel/board`) and `scout/control` host-policy sync for live specs, presence, and wake-safe convergence. |
+
+Today SVB ships machine cards (`scout-host@2`), live hardware and harness specs, online/asleep state, CAS-protected channel policies, and wake-time reconciliation.
 
 ## Getting started
 
-Requires Node.js 22.18+ and a Vercel account with [Boards](https://vercel.com) enabled.
+Requires Node.js 22.18+ and a Vercel account with [Boards](https://vercel.com/docs/board) enabled.
 
 ### 1. Sign in with Vercel CLI
 
@@ -40,7 +58,9 @@ npx @openscout/svb login
 Links a Vercel project, writes encrypted production env vars from your Vercel CLI session, enables Vercel Authentication, and deploys to production:
 
 ```bash
-npx @openscout/svb deploy --team <your-vercel-team> --boards mesh-health
+npx @openscout/svb deploy \
+  --team <your-vercel-team> \
+  --boards mesh-health
 ```
 
 Omit `--boards` to show every board on your team, or pass a comma-separated list (`--boards mesh-health,engineering`) to scope the project.
@@ -54,17 +74,24 @@ Install OpenScout CLI on any Mac or Linux host and check it into your board:
 ```bash
 npm install -g @openscout/scout
 scout setup
-scout board connect --team <your-vercel-team> --board mesh-health
+scout board connect \
+  --team <your-vercel-team> \
+  --board mesh-health
 
-npx @openscout/svb sync --team <your-vercel-team> --board mesh-health --watch --apply-scout
+npx @openscout/svb sync \
+  --team <your-vercel-team> \
+  --board mesh-health \
+  --watch --apply-scout
 ```
 
-`svb sync` publishes each host's `scout-host@2` card (OS, vCPUs, memory, Node/Scout version, and installed harnesses like `claude`, `codex`, `opencode`, `pi`) and keeps its channel subscriptions converged whenever you toggle them in the console. When a machine sleeps or stops (`SIGINT`/`SIGTERM` or `--sleep`), it marks `state: "asleep"` and reconciles automatically on wake.
+`svb sync` publishes each host's `scout-host@2` card (OS, vCPUs, memory, Node/Scout version, and installed harnesses) and keeps its channel subscriptions converged whenever you toggle them in the console. When a machine sleeps or stops (`SIGINT`/`SIGTERM` or `--sleep`), it marks `state: "asleep"` and reconciles automatically on wake.
 
 ### Run the console against your live boards locally
 
 ```bash
-npx @openscout/svb --team <your-vercel-team> --boards mesh-health
+npx @openscout/svb \
+  --team <your-vercel-team> \
+  --boards mesh-health
 # -> http://127.0.0.1:43220
 ```
 
@@ -87,11 +114,24 @@ secret run VERCEL_BOARD_TOKEN -- sh -c '
 ## Architecture
 
 ```text
-  Browser                      Vercel                           Machines
-  ┌──────────────┐       ┌────────────────────────┐       ┌────────────────────┐
-  │ SVB console  │◄─────►│ @vercel/board          │◄─────►│ svb sync + scout   │
-  │ Paper/Carbon │       │ scout/control channel  │       │ live host specs    │
-  └──────────────┘       └────────────────────────┘       └────────────────────┘
+┌────────────────────────────┐
+│  Browser (Desktop / Phone) │
+│  SVB Console · Paper/Carbon│
+└─────────────┬──────────────┘
+              │ Vercel Auth + /api/*
+              ▼
+┌────────────────────────────┐
+│  Vercel Board              │
+│  scout/control channel     │
+│  validated JSON + rev CAS  │
+└─────────────┬──────────────┘
+              │ wake-safe sync
+              ▼
+┌────────────────────────────┐
+│  Macs & Linux VMs          │
+│  svb sync + Scout CLI      │
+│  claude · codex · pi · ... │
+└────────────────────────────┘
 ```
 
 | `@vercel/board` primitive | How SVB uses it |
@@ -108,7 +148,7 @@ secret run VERCEL_BOARD_TOKEN -- sh -c '
 - No secrets are printed by `svb` or returned by `/api/*`.
 - Production deployments are gated by Vercel Authentication (enabled automatically by `svb deploy`) or optional `CONSOLE_ACCESS_TOKEN`.
 
-## Local development & sandbox mode
+## Local development and sandbox mode
 
 To hack on SVB or test multi-host sleep/wake convergence offline without touching a Vercel account:
 
