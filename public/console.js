@@ -2142,7 +2142,7 @@ function render() {
 
         <div class="sf-top-right">
           ${state.demoMode
-            ? `<a class="btn btn-primary" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" title="Ephemeral in-memory @vercel/board sandbox; outbound hooks are simulated" style="text-decoration:none;height:28px;padding:0 11px;font-size:12px;">Deploy your own ↗</a>`
+            ? `<a class="btn btn-primary" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" title="Ephemeral in-memory @vercel/board sandbox; outbound hooks are simulated" style="text-decoration:none;height:26px;padding:0 10px;font-size:11.5px;">Deploy ↗</a>`
             : `<span class="sf-envpill" title="Board backend">${esc(modeSub)} · ${esc(teamLabel)}</span>`}
           <button class="btn btn--ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="sf-iconbtn" id="btn-toggle-insp" type="button" aria-pressed="${inspectorOpen}" title="Toggle inspector">${iconSvg("inspector")}</button>
