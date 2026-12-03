@@ -18,6 +18,9 @@ import boardsHandler from "../api/boards.js";
 import channelsHandler from "../api/channels.js";
 import defaultsHandler from "../api/defaults.js";
 import hostsHandler from "../api/hosts.js";
+import iapTokenHandler from "../api/iap/token.js";
+import iapIdentitiesHandler from "../api/iap/identities.js";
+import iapVerifyHandler from "../api/iap/verify.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PUBLIC_DIR = join(ROOT, "public");
@@ -44,6 +47,9 @@ const API_ROUTES = new Map([
   ["/api/channels", channelsHandler],
   ["/api/defaults", defaultsHandler],
   ["/api/hosts", hostsHandler],
+  ["/api/iap/token", iapTokenHandler],
+  ["/api/iap/identities", iapIdentitiesHandler],
+  ["/api/iap/verify", iapVerifyHandler],
 ]);
 
 const server = createServer(async (req, res) => {

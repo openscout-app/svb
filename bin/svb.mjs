@@ -6,12 +6,13 @@
  * sync machines into `scout/control`, or deploy a protected console to Vercel
  * without manually copying API tokens around.
  */
-import { cpSync, existsSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readVercelCliSession, runVercel } from "../lib/vercel-cli.mjs";
+import { generateHostKeyPair, signDpopProof } from "../lib/dpop.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VERCEL_API = "https://api.vercel.com";
@@ -55,6 +56,14 @@ Usage:
   svb sync [--team <slug>] [--board <name>] [--watch | --once | --sleep] [--apply-scout]
       Run the host-sync companion to check this machine (and its specs) into
       \`scout/control\`, reusing your Vercel CLI session automatically.
+
+  svb iap keygen [--out <path>]
+      Generate an Ed25519 host keypair (chmod 600) and print the public JWK
+      for enrolling this machine in SVB's self-serve DPoP identity proxy.
+
+  svb iap token --issuer <url> --host <name> --agent <name> [--board <name>] [--key <path>]
+      Sign an RFC 9449 DPoP proof with this host's Ed25519 key and exchange it
+      at /api/iap/token for a short-lived sender-constrained DPoP token.
 
   svb status
       Show detected Vercel CLI login, team scope, and linked project.
@@ -213,6 +222,70 @@ async function cmdDeploy(args) {
   process.exit(deploy.status ?? 0);
 }
 
+function defaultHostKeyPath() {
+  return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "svb", "host-key.jwk.json");
+}
+
+async function cmdIap(args) {
+  const [sub, ...rest] = args;
+  if (!sub || sub === "--help" || sub === "-h") {
+    console.log(`Usage:
+  svb iap keygen [--out <path>]
+  svb iap token --issuer <url> --host <name> --agent <name> [--board <name>] [--aud <audience>] [--key <path>]`);
+    return;
+  }
+  if (sub === "keygen") {
+    const outPath = flagValue(rest, "--out") || defaultHostKeyPath();
+    const pair = generateHostKeyPair();
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, JSON.stringify(pair.privateJwk, null, 2), { mode: 0o600 });
+    console.log(JSON.stringify({
+      keyPath: outPath,
+      kid: pair.kid,
+      thumbprint: pair.thumbprint,
+      publicKeyJwk: pair.publicJwk,
+    }, null, 2));
+    return;
+  }
+  if (sub === "token") {
+    const issuer = (flagValue(rest, "--issuer") || process.env.SVB_PUBLIC_URL || "http://127.0.0.1:43220").replace(/\/+$/, "");
+    const host = flagValue(rest, "--host") || process.env.SCOUT_HOST_NAME || hostname().replace(/\.local$/i, "");
+    const agent = flagValue(rest, "--agent") || "codex";
+    const board = flagValue(rest, "--board") || "";
+    const audience = flagValue(rest, "--aud") || flagValue(rest, "--audience") || "";
+    const keyPath = flagValue(rest, "--key") || defaultHostKeyPath();
+    if (!existsSync(keyPath)) {
+      console.error(`[svb] Host key not found at ${keyPath}. Run \`svb iap keygen\` first.`);
+      process.exit(1);
+    }
+    const privateKeyJwk = JSON.parse(readFileSync(keyPath, "utf8"));
+    const tokenUrl = `${issuer}/api/iap/token`;
+    const proof = signDpopProof({ method: "POST", url: tokenUrl, privateKeyJwk });
+    const res = await fetch(tokenUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        dpop: proof,
+      },
+      body: JSON.stringify({
+        host,
+        agent,
+        ...(board ? { board } : {}),
+        ...(audience ? { audience } : {}),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error(`[svb] DPoP token exchange failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+      process.exit(1);
+    }
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.error(`Unknown iap subcommand: ${sub}`);
+  process.exit(1);
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "dev" || cmd.startsWith("--")) {
   const devArgs = cmd && cmd.startsWith("--") ? [cmd, ...rest] : rest;
@@ -229,6 +302,8 @@ if (!cmd || cmd === "dev" || cmd.startsWith("--")) {
   cmdStatus();
 } else if (cmd === "sync") {
   cmdSync(rest);
+} else if (cmd === "iap") {
+  await cmdIap(rest);
 } else if (cmd === "deploy") {
   await cmdDeploy(rest);
 } else {
