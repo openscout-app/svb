@@ -25,11 +25,11 @@ test("local @vercel/board mode boots two boards with validated schemas and conve
   assert.ok(schemaNames.has("scout-team-defaults"));
   const initialRev = general.manifestRevision;
   assert.ok(initialRev >= 1);
-  assert.equal(general.hosts.find((h) => h.host === "air-local")?.converged, true);
+  assert.equal(general.hosts.find((h) => h.host === "studio-m4")?.converged, true);
 
-  const archieBefore = general.hosts.find((h) => h.host === "archie-mbp");
-  assert.equal(archieBefore.state, "asleep");
-  assert.equal(archieBefore.converged, false);
+  const asleepBefore = general.hosts.find((h) => h.host === "air-travel");
+  assert.equal(asleepBefore.state, "asleep");
+  assert.equal(asleepBefore.converged, false);
 
   const initialControlCount = general.controlMessages.length;
 
@@ -42,20 +42,20 @@ test("local @vercel/board mode boots two boards with validated schemas and conve
   assert.ok(nextRev > initialRev);
   assert.equal(afterFollow.board.controlMessages.length, initialControlCount);
   assert.equal(afterFollow.board.channels.find((c) => c.channel === "scout/decisions")?.follow, true);
-  assert.equal(afterFollow.board.hosts.find((h) => h.host === "air-local")?.appliedRevision, nextRev);
-  assert.equal(afterFollow.board.hosts.find((h) => h.host === "air-local")?.converged, true);
-  assert.equal(afterFollow.board.hosts.find((h) => h.host === "archie-mbp")?.converged, false);
+  assert.equal(afterFollow.board.hosts.find((h) => h.host === "studio-m4")?.appliedRevision, nextRev);
+  assert.equal(afterFollow.board.hosts.find((h) => h.host === "studio-m4")?.converged, true);
+  assert.equal(afterFollow.board.hosts.find((h) => h.host === "air-travel")?.converged, false);
 
-  // Wake archie-mbp: converges cleanly to nextRev.
+  // Wake air-travel: converges cleanly to nextRev.
   const afterWake = await updateHostState(
-    { boardId: general.id, host: "archie-mbp", state: "online" },
+    { boardId: general.id, host: "air-travel", state: "online" },
     LOCAL_ENV,
   );
-  const archieAfter = afterWake.board.hosts.find((h) => h.host === "archie-mbp");
-  assert.equal(archieAfter.state, "online");
-  assert.equal(archieAfter.appliedRevision, nextRev);
-  assert.equal(archieAfter.converged, true);
-  assert.ok(archieAfter.following.includes("scout/decisions"));
+  const awakeAfter = afterWake.board.hosts.find((h) => h.host === "air-travel");
+  assert.equal(awakeAfter.state, "online");
+  assert.equal(awakeAfter.appliedRevision, nextRev);
+  assert.equal(awakeAfter.converged, true);
+  assert.ok(awakeAfter.following.includes("scout/decisions"));
 
   // Update team defaults in place.
   const prevDefaultsRev = general.teamDefaults.revision;

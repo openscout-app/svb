@@ -105,6 +105,9 @@ const state = {
   authError: null,
   error: null,
   mode: "local",
+  demoMode: false,
+  demoIntroOpen: false,
+  demoIntroChecked: false,
   team: "",
   boards: [],
   selectedBoardId: null,
@@ -248,6 +251,14 @@ async function loadBoards() {
     state.authError = null;
     state.mode = data.mode;
     state.demoMode = Boolean(data.demoMode);
+    if (state.demoMode && !state.demoIntroChecked) {
+      state.demoIntroChecked = true;
+      try {
+        state.demoIntroOpen = sessionStorage.getItem("scout-vc:demo-intro-seen") !== "1";
+      } catch {
+        state.demoIntroOpen = true;
+      }
+    }
     state.team = data.team;
     state.boards = data.boards || [];
     state.error = null;
@@ -2055,6 +2066,77 @@ function renderPalette(computers) {
   `;
 }
 
+function dismissDemoIntro() {
+  state.demoIntroOpen = false;
+  try { sessionStorage.setItem("scout-vc:demo-intro-seen", "1"); } catch {}
+  render();
+}
+
+function renderDemoIntro() {
+  if (!state.demoMode || !state.demoIntroOpen) return "";
+  return `
+    <div class="sf-intro-backdrop" id="demo-intro-backdrop" role="dialog" aria-modal="true" aria-labelledby="demo-intro-title">
+      <div class="sf-intro-card" id="demo-intro-card">
+        <div class="sf-intro-head">
+          <p class="sf-intro-eyebrow">Sandbox demo · Ephemeral @vercel/board</p>
+          <h2 id="demo-intro-title">Welcome to the SVB Console.</h2>
+          <p>
+            You are exploring a live, zero-login sandbox backed by an in-memory <code>@vercel/board</code> instance.
+            All hosts (<code>studio-m4</code>, <code>worker-01</code>, <code>air-travel</code>) and threads are seeded sample data,
+            and outbound webhook pings are simulated safely.
+          </p>
+        </div>
+
+        <div class="sf-intro-list">
+          <button type="button" class="sf-intro-step" data-intro-go="hosts">
+            <span class="sf-intro-num">01</span>
+            <div>
+              <b>Sleep &amp; wake a sample host</b>
+              <span>Toggle <code>air-travel</code> online to watch live revision convergence (<code>scout-host@2</code>).</span>
+            </div>
+            <span class="sf-intro-go">Hosts →</span>
+          </button>
+
+          <button type="button" class="sf-intro-step" data-intro-go="feed">
+            <span class="sf-intro-num">02</span>
+            <div>
+              <b>Post in the #general Board Feed</b>
+              <span>Write a message, reply in-thread, or toggle reactions directly on the ordered log.</span>
+            </div>
+            <span class="sf-intro-go">Feed →</span>
+          </button>
+
+          <button type="button" class="sf-intro-step" data-intro-go="hooks">
+            <span class="sf-intro-num">03</span>
+            <div>
+              <b>Inspect &amp; test declared hooks</b>
+              <span>Inspect <code>board.wake@1</code> contracts and send a simulated <code>Test ping</code> (<code>scout-hooks@1</code>).</span>
+            </div>
+            <span class="sf-intro-go">Hooks →</span>
+          </button>
+
+          <button type="button" class="sf-intro-step" data-intro-go="access">
+            <span class="sf-intro-num">04</span>
+            <div>
+              <b>Mint a zero-login guest short code</b>
+              <span>Generate a single-use code for a personal assistant or remote host (<code>scout-iap@2</code>).</span>
+            </div>
+            <span class="sf-intro-go">Guests →</span>
+          </button>
+        </div>
+
+        <div class="sf-intro-foot">
+          <span class="sf-intro-note">Nothing touches real machines or credentials.</span>
+          <div class="sf-intro-actions">
+            <a class="btn" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" style="text-decoration:none;">Deploy your own ↗</a>
+            <button type="button" class="btn btn-primary" id="btn-demo-intro-close">Explore sandbox</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -2209,10 +2291,12 @@ function render() {
         <span>·</span>
         <span class="sf-status-item">${computers.length} ${computers.length === 1 ? "host" : "hosts"} · ${state.boards.length} ${state.boards.length === 1 ? "board" : "boards"}</span>
         ${board ? `<span>·</span><span class="sf-status-item">${esc(board.name)} rev ${board.manifestRevision}</span>` : ""}
+        ${state.demoMode ? `<span>·</span><button type="button" class="sf-status-btn" id="btn-demo-intro">Sandbox intro</button>` : ""}
         <span class="sf-spacer"></span>
         <span class="sf-status-item" id="sf-clock">${utc} UTC</span>
       </footer>
 
+      ${renderDemoIntro()}
       ${renderPalette(computers)}
       ${state.toast ? `<div class="sf-toast" role="status">${esc(state.toast)}</div>` : ""}
     </div>
@@ -2292,6 +2376,31 @@ function render() {
   wireHooks(board);
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => void loadBoards());
+  document.getElementById("btn-demo-intro")?.addEventListener("click", () => { state.demoIntroOpen = true; render(); });
+  document.getElementById("btn-demo-intro-close")?.addEventListener("click", dismissDemoIntro);
+  document.getElementById("demo-intro-backdrop")?.addEventListener("click", (e) => {
+    if (e.target?.id === "demo-intro-backdrop") dismissDemoIntro();
+  });
+  for (const btn of document.querySelectorAll("[data-intro-go]")) {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-intro-go");
+      state.demoIntroOpen = false;
+      try { sessionStorage.setItem("scout-vc:demo-intro-seen", "1"); } catch {}
+      if (target === "hosts") {
+        setPage("hosts");
+      } else if (target === "feed") {
+        state.tab = "feed";
+        setPage("boards");
+      } else if (target === "hooks") {
+        state.tab = "hooks";
+        setPage("boards");
+      } else if (target === "access") {
+        setPage("access");
+      } else {
+        render();
+      }
+    });
+  }
   document.getElementById("btn-close-sheet")?.addEventListener("click", () => { state.sheetMessage = null; state.sheetHook = null; render(); });
   document.getElementById("btn-toggle-insp")?.addEventListener("click", () => {
     if (state.sheetMessage || state.sheetHook) {
@@ -2685,6 +2794,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (state.demoIntroOpen) { dismissDemoIntro(); return; }
     if (state.paletteOpen) { state.paletteOpen = false; render(); return; }
     if (state.sheetMessage || state.sheetHook) { state.sheetMessage = null; state.sheetHook = null; render(); return; }
   }
