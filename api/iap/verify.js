@@ -1,5 +1,6 @@
 import { sendJson } from "../../lib/http.mjs";
 import { createTokenBroker, resolveRequestUrl } from "../../lib/dpop.mjs";
+import { openDurableRegistry } from "../../lib/iap-store.mjs";
 
 export default async function handler(req, res) {
   if (req.method !== "POST" && req.method !== "GET") {
@@ -7,7 +8,8 @@ export default async function handler(req, res) {
     return;
   }
   try {
-    const broker = createTokenBroker();
+    const store = await openDurableRegistry();
+    const broker = createTokenBroker({ registry: store.registry });
     const { claims } = broker.verifyRequest({
       authorizationHeader: req.headers?.authorization,
       dpopHeader: req.headers?.dpop,

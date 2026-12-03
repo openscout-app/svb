@@ -4,6 +4,7 @@ import {
   resolveRequestOrigin,
   resolveRequestUrl,
 } from "../../lib/dpop.mjs";
+import { openDurableRegistry } from "../../lib/iap-store.mjs";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -13,7 +14,8 @@ export default async function handler(req, res) {
   try {
     const body = await readJsonBody(req);
     const dpopHeader = String(req.headers?.dpop || body.dpop || "").trim();
-    const broker = createTokenBroker();
+    const store = await openDurableRegistry();
+    const broker = createTokenBroker({ registry: store.registry });
     const issued = await broker.issueToken({
       dpopHeader,
       method: req.method,

@@ -478,6 +478,24 @@ table.sf-inv :is(th, td)[data-active="true"] { background: color-mix(in srgb, va
   border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--canvas-bg);
   font: 11.5px var(--font-mono); white-space: nowrap;
 }
+.sf-cmdline code.sf-code-multi { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+.sf-invite-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sf-input {
+  height: 30px; padding: 0 9px; border: 1px solid var(--line-strong, var(--line));
+  border-radius: var(--radius-xs); background: var(--canvas-bg); color: var(--ink);
+  font: 12px var(--font-mono); min-width: 150px;
+}
+.sf-input-wide { flex: 1; min-width: 220px; }
+.sf-invite-result {
+  display: flex; flex-direction: column; gap: 8px; padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.sf-invite-codebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sf-invite-code {
+  display: inline-block; padding: 4px 10px; border-radius: var(--radius-xs);
+  border: 1px solid var(--line-strong, var(--line)); background: var(--canvas-bg);
+  font: 600 15px/1.2 var(--font-mono); letter-spacing: 0.08em; color: var(--ink);
+}
 
 .sf-modal {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: start center;

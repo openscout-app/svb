@@ -101,6 +101,11 @@ const state = {
   busyKey: null,
   toast: null,
   toastTimer: null,
+  inviteAgent: "grokbot",
+  inviteCan: "general=read,post,react,label",
+  inviteBusy: false,
+  latestInvite: null,
+  guestIdentities: [],
 };
 
 function esc(value) {
@@ -159,6 +164,31 @@ async function apiPost(path, body) {
   return data;
 }
 
+async function apiDelete(path, body) {
+  const res = await fetch(path, {
+    method: "DELETE",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.authRequired) {
+    state.authRequired = true;
+    render();
+    throw new Error("Sign in required.");
+  }
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+async function loadGuestIdentities() {
+  try {
+    const data = await apiGet("/api/iap/invites");
+    state.guestIdentities = Array.isArray(data.identities) ? data.identities : [];
+  } catch {
+    // Non-fatal if IAP is unavailable.
+  }
+}
+
 async function loadBoards() {
   try {
     const data = await apiGet("/api/boards");
@@ -171,6 +201,7 @@ async function loadBoards() {
     if (!state.selectedBoardId || !state.boards.some((b) => b.id === state.selectedBoardId)) {
       state.selectedBoardId = state.boards[0]?.id ?? null;
     }
+    await loadGuestIdentities();
   } catch (err) {
     if (err?.status === 401) { state.authRequired = true; state.error = null; }
     else { state.error = err.message || "Could not load boards."; }
@@ -673,14 +704,27 @@ function renderBoardsPage(board, computers) {
 function renderCommandsPage(board) {
   const team = state.team || "<your-vercel-team>";
   const boardName = board?.name || "General";
+  const origin = location.origin;
+  const agentsMdUrl = `${origin}/agents.md`;
+  const mcpUrl = `${origin}/api/mcp`;
+  const inv = state.latestInvite;
+  const assistantPrompt = inv
+    ? `Connect to our SVB board MCP server at ${inv.mcpUrl || mcpUrl} (instructions at ${agentsMdUrl}), call board_join with temporary code ${inv.code}, and post a quick hello in #general. No Vercel login is needed.`
+    : `Read ${agentsMdUrl} or connect MCP ${mcpUrl} to join our board with a temporary short code (no Vercel login needed).`;
+  const machinePrompt = inv
+    ? `Install @openscout/svb and join our Vercel Board with temporary code ${inv.code} (zero Vercel login):\n\n  npm install -g @openscout/svb\n  svb join ${inv.code} --issuer ${inv.issuer || origin}\n  svb sync --once\n  svb whoami\n  svb post general "hello from ${inv.invite?.agent || state.inviteAgent}"`
+    : `npx @openscout/svb invite ${state.inviteAgent || "grokbot"} --board ${JSON.stringify(boardName)} --can ${JSON.stringify(state.inviteCan || "general=read,post,react,label")} --issuer ${origin}`;
+  const activeGuests = (state.guestIdentities || []).filter((g) => !g.revoked);
+
   const groups = [
     {
       title: "Connect a new computer",
       items: [
+        { title: "Install SVB CLI", desc: "Installs the standalone SVB CLI globally (or run any command with npx @openscout/svb).", cmd: "npm install -g @openscout/svb" },
         { title: "Install Scout CLI", desc: "Installs the published OpenScout CLI globally on macOS or Linux.", cmd: "npm install -g @openscout/scout && scout setup" },
         { title: "Connect this machine to your Vercel Board", desc: "Links local Scout to this board using your Keychain or environment token.", cmd: `scout board connect --team ${team} --board ${JSON.stringify(boardName)}` },
-        { title: "Check in this host with live specs (one-shot)", desc: "Publishes hardware specs, detected harnesses, and applied revision using your Vercel CLI session.", cmd: `npx @openscout/svb sync --team ${team} --board ${JSON.stringify(boardName)} --once --apply-scout` },
-        { title: "Watch & auto-converge continuously", desc: "Keeps this computer synced with channel changes made in this console.", cmd: `npx @openscout/svb sync --team ${team} --board ${JSON.stringify(boardName)} --watch --apply-scout` },
+        { title: "Check in this host with live specs (one-shot)", desc: "Publishes hardware specs, detected harnesses, and applied revision using your Vercel CLI session or guest DPoP lease.", cmd: `npx @openscout/svb sync --once` },
+        { title: "Watch & auto-converge continuously", desc: "Keeps this computer synced with channel changes made in this console.", cmd: `npx @openscout/svb sync --watch` },
       ],
     },
     {
@@ -694,16 +738,63 @@ function renderCommandsPage(board) {
     {
       title: "Scope or redeploy this Vercel Console",
       items: [
-        { title: "Deploy or scope via Vercel CLI", desc: "Reuses your `vercel login` session, wires encrypted env vars, enables Vercel Auth, and deploys.", cmd: `npx @openscout/svb deploy --team ${team} --boards ${JSON.stringify(boardName)}` },
+        { title: "Deploy or scope via Vercel CLI", desc: "Reuses your `vercel login` session, auto-wires DPoP + Console secrets, and deploys.", cmd: `npx @openscout/svb deploy --team ${team} --boards ${JSON.stringify(boardName)}` },
         { title: "Agent one-shot install on a fresh exe.dev VM", desc: "Hands AGENTS.md to Shelley on a new VM with native --env injection.", cmd: `secret run VERCEL_BOARD_TOKEN -- sh -c 'echo "Read https://raw.githubusercontent.com/openscout-app/svb/main/AGENTS.md and set up scout + svb." | ssh exe.dev new --env VERCEL_TEAM=${team} --env VERCEL_BOARD=${boardName} --env VERCEL_TOKEN="$VERCEL_BOARD_TOKEN" --prompt=/dev/stdin'` },
       ],
     },
   ];
   return `
     <div class="sf-container">
+      <section class="sf-sec">
+        <div class="sf-controls">
+          <h2 class="sf-h2"><span class="sf-num">01</span>Invite a computer or personal assistant (temporary short code)</h2>
+          <a class="sf-link" href="/agents.md" target="_blank" rel="noopener">Open /agents.md</a>
+        </div>
+        <div class="sf-cmdcard sf-invite-card">
+          <div class="sf-cmdhead">
+            <b>Mint a single-use 10m join code (zero Vercel login on the guest)</b>
+            <span class="sf-dim sf-small">Board: ${esc(boardName)} · MCP: ${esc(mcpUrl)}</span>
+          </div>
+          <form id="invite-form" class="sf-invite-row">
+            <input id="invite-agent" class="sf-input" type="text" placeholder="Agent or host name (e.g. grokbot)" value="${esc(state.inviteAgent)}" required />
+            <input id="invite-can" class="sf-input sf-input-wide" type="text" placeholder="Channel scope (e.g. general=read,post,react,label)" value="${esc(state.inviteCan)}" />
+            <button type="submit" class="btn btn-primary" ${state.inviteBusy ? "disabled" : ""}>${state.inviteBusy ? "Minting…" : "Generate code"}</button>
+          </form>
+          ${inv ? `
+            <div class="sf-invite-result">
+              <div class="sf-invite-codebar">
+                <span class="sf-invite-code">${esc(inv.code)}</span>
+                <span class="sf-dim sf-small">single-use · ${Math.round((inv.ttlSeconds || 600) / 60)}m TTL · ${esc(inv.invite?.agent || "")}</span>
+                <span class="sf-spacer"></span>
+                <button type="button" class="btn" data-copy="${esc(inv.code)}">Copy code</button>
+              </div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a personal assistant (Grokbot / Claude / ChatGPT via MCP)</b><span class="sf-dim sf-small">Plug in ${esc(inv.mcpUrl || mcpUrl)} and paste this</span></div>
+              <div class="sf-cmdline"><code class="sf-code-multi">${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy assistant prompt</button></div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a Mac or Linux computer (CLI + DPoP)</b><span class="sf-dim sf-small">Generates a local Ed25519 key and auto-refreshes 10m leases</span></div>
+              <div class="sf-cmdline"><code class="sf-code-multi">${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI setup</button></div>
+            </div>
+          ` : `
+            <div class="sf-cmdline"><code>${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI</button></div>
+            <div class="sf-cmdline"><code>${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy /agents.md prompt</button></div>
+          `}
+          ${activeGuests.length ? `
+            <div class="sf-invite-result" style="margin-top:6px">
+              <div class="sf-cmdhead"><b>Enrolled guests (${activeGuests.length})</b><span class="sf-dim sf-small">Stored durably in scout/control · revoke cuts off immediately</span></div>
+              ${activeGuests.map((g) => `
+                <div class="sf-invite-codebar">
+                  <span class="sf-mono" style="font-size:12px"><b>${esc((g.allowedAgents || []).join(", ") || g.host)}</b></span>
+                  <span class="sf-dim sf-small">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · ${esc(g.can || "*")}</span>
+                  <span class="sf-spacer"></span>
+                  <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        </div>
+      </section>
       ${groups.map((g, idx) => `
         <section class="sf-sec">
-          <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${String(idx + 1).padStart(2, "0")}</span>${esc(g.title)}</h2></div>
+          <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${String(idx + 2).padStart(2, "0")}</span>${esc(g.title)}</h2></div>
           ${g.items.map((item) => `
             <div class="sf-cmdcard">
               <div class="sf-cmdhead"><b>${esc(item.title)}</b><span class="sf-dim sf-small">${esc(item.desc)}</span></div>
@@ -1127,6 +1218,50 @@ function render() {
     for (const el of document.querySelectorAll("[data-recommend]")) {
       el.addEventListener("click", () => void toggleDefault(board, el.getAttribute("data-recommend")));
     }
+  }
+  const inviteForm = document.getElementById("invite-form");
+  if (inviteForm) {
+    inviteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const agentInput = document.getElementById("invite-agent");
+      const canInput = document.getElementById("invite-can");
+      const agent = (agentInput?.value || "").trim() || "grokbot";
+      const can = (canInput?.value || "").trim();
+      state.inviteAgent = agent;
+      state.inviteCan = can;
+      state.inviteBusy = true;
+      render();
+      try {
+        const created = await apiPost("/api/iap/invites", {
+          agent,
+          ...(board?.name ? { boards: [board.name] } : {}),
+          ...(can ? { can } : {}),
+          ttlSeconds: 600,
+        });
+        state.latestInvite = created;
+        await loadGuestIdentities();
+        showToast(`Created temporary code ${created.code} for ${agent}.`);
+      } catch (err) {
+        showToast(err?.message || "Could not create invite code.", true);
+      } finally {
+        state.inviteBusy = false;
+        render();
+      }
+    });
+  }
+  for (const el of document.querySelectorAll("[data-revoke-guest]")) {
+    el.addEventListener("click", async () => {
+      const host = el.getAttribute("data-revoke-guest");
+      if (!host) return;
+      try {
+        await apiDelete("/api/iap/identities", { host });
+        await loadGuestIdentities();
+        showToast(`Revoked ${host}.`);
+        render();
+      } catch (err) {
+        showToast(err?.message || `Could not revoke ${host}.`, true);
+      }
+    });
   }
   for (const el of document.querySelectorAll("[data-copy]")) {
     el.addEventListener("click", async () => {

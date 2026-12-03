@@ -21,6 +21,10 @@ import hostsHandler from "../api/hosts.js";
 import iapTokenHandler from "../api/iap/token.js";
 import iapIdentitiesHandler from "../api/iap/identities.js";
 import iapVerifyHandler from "../api/iap/verify.js";
+import iapInvitesHandler from "../api/iap/invites.js";
+import iapJoinHandler from "../api/iap/join.js";
+import iapBoardHandler from "../api/iap/board.js";
+import mcpHandler from "../api/mcp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PUBLIC_DIR = join(ROOT, "public");
@@ -38,6 +42,8 @@ const MIME = {
   ".js": "application/javascript; charset=utf-8",
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
 };
 
 const API_ROUTES = new Map([
@@ -50,6 +56,10 @@ const API_ROUTES = new Map([
   ["/api/iap/token", iapTokenHandler],
   ["/api/iap/identities", iapIdentitiesHandler],
   ["/api/iap/verify", iapVerifyHandler],
+  ["/api/iap/invites", iapInvitesHandler],
+  ["/api/iap/join", iapJoinHandler],
+  ["/api/iap/board", iapBoardHandler],
+  ["/api/mcp", mcpHandler],
 ]);
 
 const server = createServer(async (req, res) => {
@@ -60,7 +70,12 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  const reqPath = url.pathname === "/" ? "/index.html" : url.pathname;
+  const reqPath =
+    url.pathname === "/"
+      ? "/index.html"
+      : url.pathname === "/agents" || url.pathname === "/.well-known/agent.md"
+        ? "/agents.md"
+        : url.pathname;
   const safePath = normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
   const fullPath = join(PUBLIC_DIR, safePath);
   if (!fullPath.startsWith(PUBLIC_DIR)) {

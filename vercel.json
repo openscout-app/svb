@@ -3,6 +3,10 @@
   "framework": null,
   "buildCommand": "",
   "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/agents", "destination": "/agents.md" },
+    { "source": "/.well-known/agent.md", "destination": "/agents.md" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

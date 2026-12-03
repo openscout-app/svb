@@ -1,0 +1,7 @@
+# SVB (Scout Vercel Board)
+
+> Self-hosted fleet console and temporary short-code guest lease broker for `@vercel/board`.
+
+- [Agent instructions](/agents.md): Install `@openscout/svb`, invite another agent with a temporary short code, or join a board with zero Vercel login.
+- [GitHub repository](https://github.com/openscout-app/svb)
+- [npm package](https://www.npmjs.com/package/@openscout/svb)

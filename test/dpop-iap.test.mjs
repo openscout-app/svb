@@ -8,6 +8,9 @@ import {
   resetDevIapState,
   signDpopProof,
 } from "../lib/dpop.mjs";
+import { runScopedBoardAction, runScopedHostCheckin } from "../lib/control-plane.mjs";
+import { openDurableRegistry } from "../lib/iap-store.mjs";
+import { handleMcpJsonRpc } from "../lib/mcp-board.mjs";
 
 test("self-serve DPoP issues sender-constrained tokens and blocks stolen-token, replay, tamper, and revoked hosts", async () => {
   resetDevIapState();
@@ -251,4 +254,329 @@ test("hosted federation hook adapter escalates verified DPoP hosts cleanly to ex
   assert.equal(receivedByHook.body.actor, "vercel:user:arach");
   assert.equal(receivedByHook.body.cnf.jkt, hostKey.thumbprint);
   assert.equal(receivedByHook.body.audience, gcpAudience);
+});
+
+test("temporary short-code invite joins Grokbot with zero Vercel login, burns code, enforces channel scope, and revokes cleanly", async () => {
+  resetDevIapState();
+  const registry = createIdentityRegistry({ env: {} });
+  const broker = createTokenBroker({
+    env: { SVB_DPOP_SIGNING_SECRET: "test-signing-secret-32-bytes-minimum" },
+    registry,
+  });
+
+  // 1. Owner creates a temporary single-use short code for grokbot scoped to general only.
+  const created = registry.createInvite({
+    agent: "grokbot",
+    boards: ["General"],
+    can: "general=read,post,react,label",
+    ttlSeconds: 600,
+    operatorPrincipal: "vercel:user:arach",
+  });
+  assert.match(created.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(created.invite.status, "pending");
+  assert.equal(created.invite.agent, "grokbot");
+  // Plaintext code is never exposed in listInvites().
+  const listed = registry.listInvites();
+  assert.equal(listed.length, 1);
+  assert.equal("codeHash" in listed[0], false);
+  assert.equal("code" in listed[0], false);
+
+  // 2. Mismatched DPoP proof key cannot redeem the short code (proves key possession).
+  const grokKey = generateHostKeyPair();
+  const otherKey = generateHostKeyPair();
+  const joinUrl = "https://svb.example.com/api/iap/join";
+  const badJoinProof = signDpopProof({
+    method: "POST",
+    url: joinUrl,
+    privateKeyJwk: otherKey.privateJwk,
+  });
+  await assert.rejects(
+    () =>
+      broker.joinWithCode({
+        code: created.code,
+        host: "grokbot-vm",
+        publicKeyJwk: grokKey.publicJwk,
+        dpopHeader: badJoinProof,
+        url: joinUrl,
+        issuer: "https://svb.example.com",
+      }),
+    /does not match/i,
+  );
+
+  // 3. Valid join burns the code, enrolls the host, and returns a first DPoP lease.
+  const joinProof = signDpopProof({
+    method: "POST",
+    url: joinUrl,
+    privateKeyJwk: grokKey.privateJwk,
+  });
+  const joined = await broker.joinWithCode({
+    code: created.code.toLowerCase().replace("-", " "), // tolerant of case/spacing
+    host: "grokbot-vm",
+    publicKeyJwk: grokKey.publicJwk,
+    dpopHeader: joinProof,
+    url: joinUrl,
+    issuer: "https://svb.example.com",
+  });
+  assert.equal(joined.identity.host, "grokbot-vm");
+  assert.deepEqual(joined.identity.allowedAgents, ["grokbot"]);
+  assert.equal(joined.invite.status, "used");
+  assert.equal(joined.lease.token_type, "DPoP");
+  assert.equal(joined.lease.claims.agent, "grokbot");
+  assert.equal(joined.lease.claims.can, "general=read,post,react,label");
+
+  // 4. Reusing the burned short code fails immediately (410).
+  const secondKey = generateHostKeyPair();
+  const replayJoinProof = signDpopProof({
+    method: "POST",
+    url: joinUrl,
+    privateKeyJwk: secondKey.privateJwk,
+  });
+  await assert.rejects(
+    () =>
+      broker.joinWithCode({
+        code: created.code,
+        host: "rogue-vm",
+        publicKeyJwk: secondKey.publicJwk,
+        dpopHeader: replayJoinProof,
+        url: joinUrl,
+        issuer: "https://svb.example.com",
+      }),
+    (err) => err.status === 410,
+  );
+
+  // 5. Grokbot posts and reads in `general` via the DPoP lease (zero Vercel credentials).
+  const boardUrl = "https://svb.example.com/api/iap/board";
+  const postProof = signDpopProof({
+    method: "POST",
+    url: boardUrl,
+    privateKeyJwk: grokKey.privateJwk,
+    accessToken: joined.lease.access_token,
+  });
+  const verified = broker.verifyRequest({
+    authorizationHeader: `DPoP ${joined.lease.access_token}`,
+    dpopHeader: postProof,
+    method: "POST",
+    url: boardUrl,
+  });
+  assert.equal(verified.claims.agent, "grokbot");
+
+  const posted = await runScopedBoardAction({
+    env: {},
+    boardId: "General",
+    agent: verified.claims.agent,
+    can: verified.claims.can,
+    action: "post",
+    channel: "general",
+    text: "hey team, grokbot joined with a temporary code!",
+  });
+  assert.equal(posted.profile, "grokbot");
+  assert.equal(posted.result.text, "hey team, grokbot joined with a temporary code!");
+  assert.equal(posted.result.author.handle, "grokbot");
+  assert.match(posted.result.by.actor, /grokbot/i);
+
+  const readBack = await runScopedBoardAction({
+    env: {},
+    boardId: "General",
+    agent: verified.claims.agent,
+    can: verified.claims.can,
+    action: "read",
+    channel: "general",
+  });
+  assert.ok(readBack.result.messages.some((m) => m.text.includes("grokbot joined")));
+
+  // 6. Grokbot is blocked by `@vercel/board` from posting to `scout/control` (outside `can`).
+  await assert.rejects(
+    () =>
+      runScopedBoardAction({
+        env: {},
+        boardId: "General",
+        agent: verified.claims.agent,
+        can: verified.claims.can,
+        action: "post",
+        channel: "scout/control",
+        text: "attempt to touch control plane",
+      }),
+    /can't post|forbidden/i,
+  );
+
+  // 7. Expired short code fails (410).
+  const expiredInvite = registry.createInvite(
+    { agent: "ephemeral-bot", ttlSeconds: 60 },
+    Date.now() - 120_000,
+  );
+  const expKey = generateHostKeyPair();
+  const expProof = signDpopProof({ method: "POST", url: joinUrl, privateKeyJwk: expKey.privateJwk });
+  await assert.rejects(
+    () =>
+      broker.joinWithCode({
+        code: expiredInvite.code,
+        host: "late-vm",
+        publicKeyJwk: expKey.publicJwk,
+        dpopHeader: expProof,
+        url: joinUrl,
+        issuer: "https://svb.example.com",
+      }),
+    (err) => err.status === 410,
+  );
+
+  // 8. Owner revokes grokbot-vm -> existing lease is rejected immediately.
+  registry.revoke("grokbot-vm");
+  const revokedProof = signDpopProof({
+    method: "POST",
+    url: boardUrl,
+    privateKeyJwk: grokKey.privateJwk,
+    accessToken: joined.lease.access_token,
+  });
+  assert.throws(
+    () =>
+      broker.verifyRequest({
+        authorizationHeader: `DPoP ${joined.lease.access_token}`,
+        dpopHeader: revokedProof,
+        method: "POST",
+        url: boardUrl,
+      }),
+    /revoked/i,
+  );
+});
+
+test("durable scout-iap@1 store + /api/mcp lets Grokbot join with a short code across cold starts, post/read, and revoke cleanly", async () => {
+  const env = { SVB_DPOP_SIGNING_SECRET: "durable-mcp-test-secret-32-bytes-ok" };
+  const issuer = "https://my-svb.vercel.app";
+
+  // 1. Owner opens durable registry (Lambda 1), creates a temporary code for grokbot, and saves to scout/control.
+  const store1 = await openDurableRegistry(env);
+  const created = store1.registry.createInvite({
+    agent: "grokbot",
+    boards: ["General"],
+    can: "general=read,post,react,label",
+    ttlSeconds: 600,
+    operatorPrincipal: "vercel:user:arach",
+  });
+  const saved1 = await store1.save();
+  assert.equal(saved1.saved, true);
+
+  // 2. Grokbot connects to /api/mcp (Lambda 2, fresh registry load from board!) and initializes.
+  const initRes = await handleMcpJsonRpc({
+    rpc: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    issuer,
+    env,
+  });
+  assert.equal(initRes.status, 200);
+  assert.equal(initRes.body.result.serverInfo.name, "svb-board-mcp");
+
+  const listRes = await handleMcpJsonRpc({
+    rpc: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    issuer,
+    env,
+  });
+  assert.ok(listRes.body.result.tools.some((t) => t.name === "board_join"));
+  assert.ok(listRes.body.result.tools.some((t) => t.name === "board_post"));
+
+  // 3. Grokbot calls board_join with the temporary short code (burns code durably in scout-iap@1).
+  const joinRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "board_join", arguments: { code: created.code, name: "grokbot-chat" } },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(joinRes.body.result.isError, undefined);
+  const joinPayload = JSON.parse(joinRes.body.result.content[0].text);
+  assert.equal(joinPayload.joined, true);
+  assert.equal(joinPayload.agent, "grokbot");
+  assert.ok(joinPayload.leaseToken);
+
+  // 4. Reusing the same code fails immediately on a fresh cold-start lookup.
+  const replayRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "board_join", arguments: { code: created.code } },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(replayRes.body.result.isError, true);
+  assert.match(replayRes.body.result.content[0].text, /already been used/i);
+
+  // 5. Grokbot posts and reads in #general via MCP using the leaseToken (zero Vercel login).
+  const postRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "board_post",
+        arguments: {
+          leaseToken: joinPayload.leaseToken,
+          channel: "general",
+          text: "grokbot reporting in via /api/mcp!",
+        },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(postRes.body.result.isError, undefined);
+  const postPayload = JSON.parse(postRes.body.result.content[0].text);
+  assert.equal(postPayload.agent, "grokbot");
+  assert.equal(postPayload.result.author.handle, "grokbot");
+
+  // 6. Grokbot cannot post to scout/control.
+  const blockedRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "board_post",
+        arguments: {
+          leaseToken: joinPayload.leaseToken,
+          channel: "scout/control",
+          text: "blocked write",
+        },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(blockedRes.body.result.isError, true);
+  assert.match(blockedRes.body.result.content[0].text, /can't post|forbidden/i);
+
+  // 7. Owner revokes grokbot-chat in dashboard -> next MCP call fails immediately.
+  const store3 = await openDurableRegistry(env);
+  store3.registry.revoke(joinPayload.host);
+  await store3.save();
+
+  const afterRevokeRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name: "board_read",
+        arguments: { leaseToken: joinPayload.leaseToken, channel: "general" },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(afterRevokeRes.body.result.isError, true);
+  assert.match(afterRevokeRes.body.result.content[0].text, /revoked/i);
+
+  // 8. Machine A DPoP host-checkin updates only its own scout-host@2 card.
+  const checkin = await runScopedHostCheckin({
+    env,
+    boardId: "General",
+    host: "mac-studio-guest",
+    state: "online",
+    specs: { platform: "darwin/arm64", arch: "arm64", cpus: 16, memoryGb: 64, harnesses: ["claude", "codex"] },
+  });
+  assert.equal(checkin.host, "mac-studio-guest");
+  assert.equal(checkin.state, "online");
+  assert.ok(Array.isArray(checkin.following));
 });

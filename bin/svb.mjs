@@ -7,7 +7,8 @@
  * without manually copying API tokens around.
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { randomBytes } from "node:crypto";
+import { arch, cpus, homedir, hostname, platform, totalmem } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -56,6 +57,21 @@ Usage:
   svb sync [--team <slug>] [--board <name>] [--watch | --once | --sleep] [--apply-scout]
       Run the host-sync companion to check this machine (and its specs) into
       \`scout/control\`, reusing your Vercel CLI session automatically.
+
+  svb invite <agent> [--board <name>] [--channels <a,b>] [--can <scope>] [--ttl 10m] [--issuer <url>]
+      Mint a single-use temporary short code (e.g. K7M9-P4X2) so a remote machine
+      or agent can join your board without ever logging in to Vercel.
+
+  svb join <code> [--issuer <url>] [--host <name>]
+      Redeem a temporary short code on a guest machine, generate a local Ed25519
+      keypair, and store an auto-renewing short-lived DPoP board lease.
+
+  svb revoke <host> [--issuer <url>]
+      Immediately revoke a joined guest host's board access.
+
+  svb channels | read <channel> | post <channel> <text> | reply <id> <text> | whoami
+      Hang out on the board as a joined guest agent (auto-refreshes 10m DPoP leases,
+      zero Vercel login required). Pass --agent <name> or --board <name> to override.
 
   svb iap keygen [--out <path>]
       Generate an Ed25519 host keypair (chmod 600) and print the public JWK
@@ -127,9 +143,88 @@ function cmdDev(args) {
   process.exit(res.status ?? 0);
 }
 
-function cmdSync(args) {
+function collectGuestSpecs() {
+  const harnesses = [];
+  for (const bin of ["claude", "codex", "opencode", "pi", "grok"]) {
+    const r = spawnSync("which", [bin], { stdio: "ignore" });
+    if (r.status === 0) harnesses.push(bin);
+  }
+  return {
+    platform: `${platform()}/${arch()}`,
+    arch: arch(),
+    cpus: cpus().length,
+    memoryGb: Math.round((totalmem() / (1024 ** 3)) * 10) / 10,
+    nodeVersion: process.version,
+    harnesses,
+  };
+}
+
+async function guestHostCheckin(args, nextState = "online") {
+  const agentOverride = flagValue(args, "--agent");
+  const boardOverride = flagValue(args, "--board");
+  const { filePath, profile } = loadGuestProfile(agentOverride);
+  const accessToken = await ensureFreshGuestLease(filePath, profile);
+  const boardEndpoint = `${profile.issuer}/api/iap/board`;
+  const proof = signDpopProof({
+    method: "POST",
+    url: boardEndpoint,
+    privateKeyJwk: profile.privateKeyJwk,
+    accessToken,
+  });
+  const res = await fetch(boardEndpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `DPoP ${accessToken}`,
+      dpop: proof,
+    },
+    body: JSON.stringify({
+      action: "host-checkin",
+      ...(boardOverride || profile.boards?.[0] ? { board: boardOverride || profile.boards[0] } : {}),
+      state: nextState,
+      specs: collectGuestSpecs(),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] Guest host check-in failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+  const following = (data.following || []).map((c) => c.channel).join(", ") || "none";
+  console.log(`[svb] Checked in ${data.host} (${data.state}) on ${data.board?.name || "board"} [rev ${data.manifestRevision}, following: ${following}]`);
+  return data;
+}
+
+async function cmdSync(args) {
   const env = { ...process.env };
   const session = readVercelCliSession({ env });
+  const forceGuest = hasFlag(args, "--guest") || hasFlag(args, "--agent");
+  const hasVercelCreds = Boolean(env.VERCEL_TOKEN || env.VERCEL_BOARD_TOKEN || session.token);
+  const hasGuestProfile = existsSync(join(guestStoreDir(), "_default.json")) || Boolean(flagValue(args, "--agent"));
+
+  if (forceGuest || (!hasVercelCreds && hasGuestProfile)) {
+    const isSleep = hasFlag(args, "--sleep");
+    const isWatch = hasFlag(args, "--watch");
+    if (isSleep) {
+      await guestHostCheckin(args, "asleep");
+      return;
+    }
+    await guestHostCheckin(args, "online");
+    if (!isWatch) return;
+    const intervalMs = Math.max(10_000, Number(flagValue(args, "--interval") || 30_000));
+    const timer = setInterval(() => {
+      void guestHostCheckin(args, "online").catch((err) => console.error("[svb] heartbeat error:", err?.message || err));
+    }, intervalMs);
+    const onStop = async () => {
+      clearInterval(timer);
+      try { await guestHostCheckin(args, "asleep"); } catch {}
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void onStop());
+    process.on("SIGTERM", () => void onStop());
+    return;
+  }
+
   if (!env.VERCEL_TOKEN && !env.VERCEL_BOARD_TOKEN && session.token) {
     env.VERCEL_BOARD_TOKEN = session.token;
   }
@@ -141,6 +236,23 @@ function cmdSync(args) {
     stdio: "inherit",
   });
   process.exit(res.status ?? 0);
+}
+
+function projectSecretPath(project, name) {
+  const safe = String(project || "scout-board-console").replace(/[^a-z0-9._-]+/gi, "-");
+  return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "svb", "secrets", `${safe}.${name}`);
+}
+
+function loadOrCreateProjectSecret(project, name, bytes = 32) {
+  const filePath = projectSecretPath(project, name);
+  if (existsSync(filePath)) {
+    const existing = readFileSync(filePath, "utf8").trim();
+    if (existing) return { value: existing, filePath, created: false };
+  }
+  const value = randomBytes(bytes).toString("base64url");
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${value}\n`, { mode: 0o600 });
+  return { value, filePath, created: true };
 }
 
 async function cmdDeploy(args) {
@@ -159,7 +271,7 @@ async function cmdDeploy(args) {
   const team = flagValue(args, "--team") || session.team;
   const project = flagValue(args, "--project") || process.env.VERCEL_PROJECT?.trim() || session.projectName || "scout-board-console";
   const boards = flagValue(args, "--boards") || process.env.VERCEL_BOARDS?.trim() || process.env.VERCEL_BOARD?.trim() || "";
-  const noSso = hasFlag(args, "--no-sso");
+  const useVercelSso = hasFlag(args, "--vercel-sso");
 
   if (!team) {
     console.error("[svb] Pass --team <vercel-team-slug> (or run `vercel switch <team>` first).");
@@ -174,11 +286,22 @@ async function cmdDeploy(args) {
   const link = runVercel(["link", "--yes", "--project", project, ...scopeArgs, ...authArgs], { cwd: deployCwd });
   if (link.status !== 0) process.exit(link.status ?? 1);
 
+  const dpopSecret = process.env.SVB_DPOP_SIGNING_SECRET?.trim()
+    ? { value: process.env.SVB_DPOP_SIGNING_SECRET.trim(), filePath: null, created: false }
+    : loadOrCreateProjectSecret(project, "dpop-signing-secret", 32);
+  const consoleToken = process.env.CONSOLE_ACCESS_TOKEN?.trim()
+    ? { value: process.env.CONSOLE_ACCESS_TOKEN.trim(), filePath: null, created: false }
+    : loadOrCreateProjectSecret(project, "console-token", 24);
+
   console.log("[svb] Configuring encrypted production environment variables...");
   const envVars = [
     ["VERCEL_TOKEN", session.token],
     ["VERCEL_TEAM", team],
+    ["SVB_DPOP_SIGNING_SECRET", dpopSecret.value],
   ];
+  if (!useVercelSso) {
+    envVars.push(["CONSOLE_ACCESS_TOKEN", consoleToken.value]);
+  }
   if (boards) envVars.push(["VERCEL_BOARDS", boards]);
 
   for (const [key, val] of envVars) {
@@ -194,7 +317,7 @@ async function cmdDeploy(args) {
     }
   }
 
-  if (!noSso) {
+  if (useVercelSso) {
     console.log("[svb] Enabling Vercel Authentication login door on production...");
     try {
       const ssoUrl = `${VERCEL_API}/v9/projects/${encodeURIComponent(project)}?slug=${encodeURIComponent(team)}`;
@@ -210,10 +333,31 @@ async function cmdDeploy(args) {
       if (res.ok) {
         console.log("[svb] Vercel Authentication enabled for all deployments.");
       } else {
-        console.warn(`[svb] Could not enable Vercel Authentication automatically (HTTP ${res.status}). You can enable it in Project Settings -> Deployment Protection or set CONSOLE_ACCESS_TOKEN.`);
+        console.warn(`[svb] Could not enable Vercel Authentication automatically (HTTP ${res.status}).`);
       }
     } catch (err) {
       console.warn(`[svb] Skipped automatic SSO protection: ${err?.message || err}`);
+    }
+  } else {
+    // Ensure Vercel edge SSO does not block guest machines (/api/iap/*) or assistants (/api/mcp, /agents.md);
+    // the human Console UI and owner APIs are gated by CONSOLE_ACCESS_TOKEN instead.
+    try {
+      const ssoUrl = `${VERCEL_API}/v9/projects/${encodeURIComponent(project)}?slug=${encodeURIComponent(team)}`;
+      await fetch(ssoUrl, {
+        method: "PATCH",
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${session.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ ssoProtection: null }),
+      });
+    } catch {
+      // Non-fatal if project SSO is managed manually.
+    }
+    if (consoleToken.filePath) {
+      console.log(`[svb] Console login token stored locally (chmod 600): ${consoleToken.filePath}`);
+      console.log("[svb] Owner UI + invite APIs are gated by CONSOLE_ACCESS_TOKEN; guests and assistants connect via /api/iap/* and /api/mcp with temporary short codes.");
     }
   }
 
@@ -224,6 +368,346 @@ async function cmdDeploy(args) {
 
 function defaultHostKeyPath() {
   return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "svb", "host-key.jwk.json");
+}
+
+function guestStoreDir() {
+  return process.env.SVB_GUEST_DIR?.trim()
+    || join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "svb", "guests");
+}
+
+function parseTtlSeconds(raw) {
+  if (!raw) return 600;
+  const s = String(raw).trim().toLowerCase();
+  const m = s.match(/^(\d+)(s|m|h)?$/);
+  if (!m) return 600;
+  const n = Number(m[1]);
+  const unit = m[2] || "s";
+  if (unit === "h") return n * 3600;
+  if (unit === "m") return n * 60;
+  return n;
+}
+
+function positionalArgs(args, valuedFlags = []) {
+  const valued = new Set(valuedFlags);
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (valued.has(a)) {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+function consoleAuthHeaders(args) {
+  let token = flagValue(args, "--token") || process.env.CONSOLE_ACCESS_TOKEN?.trim() || "";
+  if (!token) {
+    const project = flagValue(args, "--project") || process.env.VERCEL_PROJECT?.trim() || "scout-board-console";
+    const saved = projectSecretPath(project, "console-token");
+    if (existsSync(saved)) {
+      token = readFileSync(saved, "utf8").trim();
+    }
+  }
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+function resolveIssuer(args) {
+  return (flagValue(args, "--issuer") || process.env.SVB_PUBLIC_URL || "http://127.0.0.1:43220").replace(/\/+$/, "");
+}
+
+function saveGuestProfile(profile) {
+  const dir = guestStoreDir();
+  mkdirSync(dir, { recursive: true });
+  const safeAgent = profile.agent.replace(/[^a-z0-9._-]+/gi, "-");
+  const filePath = join(dir, `${safeAgent}.json`);
+  writeFileSync(filePath, JSON.stringify(profile, null, 2), { mode: 0o600 });
+  writeFileSync(join(dir, "_default.json"), JSON.stringify({ agent: profile.agent, filePath }, null, 2), { mode: 0o600 });
+  return filePath;
+}
+
+function loadGuestProfile(agentOverride = "") {
+  const dir = guestStoreDir();
+  let filePath = "";
+  if (agentOverride) {
+    const safeAgent = agentOverride.replace(/[^a-z0-9._-]+/gi, "-");
+    filePath = join(dir, `${safeAgent}.json`);
+  } else {
+    const defPath = join(dir, "_default.json");
+    if (existsSync(defPath)) {
+      const def = JSON.parse(readFileSync(defPath, "utf8"));
+      filePath = def.filePath || join(dir, `${def.agent}.json`);
+    }
+  }
+  if (!filePath || !existsSync(filePath)) {
+    console.error("[svb] No joined guest profile found. Run `svb join <CODE> --issuer <url>` first.");
+    process.exit(1);
+  }
+  return { filePath, profile: JSON.parse(readFileSync(filePath, "utf8")) };
+}
+
+async function ensureFreshGuestLease(filePath, profile) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (profile.lease?.access_token && Number(profile.lease.expiration_time || 0) > nowSec + 60) {
+    return profile.lease.access_token;
+  }
+  const tokenUrl = `${profile.issuer}/api/iap/token`;
+  const proof = signDpopProof({
+    method: "POST",
+    url: tokenUrl,
+    privateKeyJwk: profile.privateKeyJwk,
+  });
+  const res = await fetch(tokenUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", dpop: proof },
+    body: JSON.stringify({
+      host: profile.host,
+      agent: profile.agent,
+      ...(profile.boards?.[0] ? { board: profile.boards[0] } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] Could not refresh DPoP lease (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+  profile.lease = {
+    access_token: data.access_token,
+    expiration_time: data.expiration_time,
+    expires_in: data.expires_in,
+  };
+  writeFileSync(filePath, JSON.stringify(profile, null, 2), { mode: 0o600 });
+  return profile.lease.access_token;
+}
+
+async function cmdInvite(args) {
+  const pos = positionalArgs(args, ["--board", "--boards", "--channels", "--can", "--ttl", "--host", "--issuer", "--token"]);
+  const agent = pos[0] || flagValue(args, "--agent");
+  if (!agent) {
+    console.error("Usage: svb invite <agent> [--board <name>] [--channels <a,b>] [--can <scope>] [--ttl 10m] [--issuer <url>]");
+    process.exit(1);
+  }
+  const issuer = resolveIssuer(args);
+  const boardVal = flagValue(args, "--boards") || flagValue(args, "--board");
+  const boards = boardVal ? boardVal.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  const channelsVal = flagValue(args, "--channels");
+  const channels = channelsVal ? channelsVal.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  const can = flagValue(args, "--can");
+  const host = flagValue(args, "--host");
+  const ttlSeconds = parseTtlSeconds(flagValue(args, "--ttl") || "10m");
+  const jsonOut = hasFlag(args, "--json");
+
+  const res = await fetch(`${issuer}/api/iap/invites`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...consoleAuthHeaders(args),
+    },
+    body: JSON.stringify({
+      agent,
+      ...(host ? { host } : {}),
+      ...(boards.length ? { boards } : {}),
+      ...(channels.length ? { channels } : {}),
+      ...(can ? { can } : {}),
+      ttlSeconds,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] Invite failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+  if (jsonOut) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  const mins = Math.round((data.ttlSeconds || ttlSeconds) / 60);
+  console.log(`Temporary join code for ${data.invite.agent} (single-use, expires in ${mins}m):`);
+  console.log("");
+  console.log(`  Code:   ${data.code}`);
+  if (data.invite.boards?.length) console.log(`  Boards: ${data.invite.boards.join(", ")}`);
+  console.log(`  Scope:  ${data.invite.can}`);
+  console.log("");
+  console.log("Run on the guest machine (zero Vercel login required):");
+  console.log(`  ${data.joinCommand}`);
+}
+
+async function cmdJoin(args) {
+  const pos = positionalArgs(args, ["--issuer", "--host"]);
+  const code = pos[0];
+  if (!code) {
+    console.error("Usage: svb join <CODE> [--issuer <url>] [--host <name>]");
+    process.exit(1);
+  }
+  const issuer = resolveIssuer(args);
+  const host = flagValue(args, "--host") || process.env.SCOUT_HOST_NAME || hostname().replace(/\.local$/i, "");
+  const jsonOut = hasFlag(args, "--json");
+
+  const pair = generateHostKeyPair();
+  const joinUrl = `${issuer}/api/iap/join`;
+  const proof = signDpopProof({ method: "POST", url: joinUrl, privateKeyJwk: pair.privateJwk });
+
+  const res = await fetch(joinUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      dpop: proof,
+    },
+    body: JSON.stringify({
+      code,
+      host,
+      publicKeyJwk: pair.publicJwk,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] Join failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+
+  const profile = {
+    issuer: data.issuer || issuer,
+    host: data.identity.host,
+    agent: data.invite.agent,
+    boards: data.identity.allowedBoards || [],
+    can: data.identity.can,
+    thumbprint: pair.thumbprint,
+    privateKeyJwk: pair.privateJwk,
+    publicKeyJwk: pair.publicJwk,
+    lease: {
+      access_token: data.lease.access_token,
+      expiration_time: data.lease.expiration_time,
+      expires_in: data.lease.expires_in,
+    },
+  };
+  const savedPath = saveGuestProfile(profile);
+  if (jsonOut) {
+    console.log(JSON.stringify({ savedPath, identity: data.identity, invite: data.invite }, null, 2));
+    return;
+  }
+  console.log(`Joined as ${profile.agent} on host ${profile.host} (${profile.issuer})`);
+  if (profile.boards.length) console.log(`  Boards: ${profile.boards.join(", ")}`);
+  console.log(`  Scope:  ${profile.can}`);
+  console.log(`  Key:    ${savedPath}`);
+  console.log("");
+  console.log("Try hanging out (auto-refreshes 10m DPoP leases, no Vercel login needed):");
+  console.log("  svb channels");
+  console.log("  svb post general \"hello from " + profile.agent + "\"");
+}
+
+async function cmdRevoke(args) {
+  const pos = positionalArgs(args, ["--issuer", "--token"]);
+  const host = pos[0];
+  if (!host) {
+    console.error("Usage: svb revoke <host> [--issuer <url>]");
+    process.exit(1);
+  }
+  const issuer = resolveIssuer(args);
+  const res = await fetch(`${issuer}/api/iap/identities`, {
+    method: "DELETE",
+    headers: {
+      "content-type": "application/json",
+      ...consoleAuthHeaders(args),
+    },
+    body: JSON.stringify({ host }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] Revoke failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+  console.log(`Revoked host ${data.identity.host} at ${data.identity.revokedAt}`);
+}
+
+async function cmdGuestBoard(action, args) {
+  const valued = ["--agent", "--board", "--limit", "--after"];
+  const pos = positionalArgs(args, valued);
+  const agentOverride = flagValue(args, "--agent");
+  const boardOverride = flagValue(args, "--board");
+  const limit = Number(flagValue(args, "--limit") || 20);
+  const after = flagValue(args, "--after");
+  const jsonOut = hasFlag(args, "--json");
+
+  const { filePath, profile } = loadGuestProfile(agentOverride);
+  const accessToken = await ensureFreshGuestLease(filePath, profile);
+
+  const payload = {
+    action,
+    ...(boardOverride || profile.boards?.[0] ? { board: boardOverride || profile.boards[0] } : {}),
+  };
+  if (action === "read") {
+    payload.channel = pos[0] || "general";
+    payload.limit = limit;
+    if (after) payload.after = after;
+  } else if (action === "post") {
+    payload.channel = pos[0];
+    payload.text = pos.slice(1).join(" ");
+    if (!payload.channel || !payload.text) {
+      console.error("Usage: svb post <channel> <message...> [--agent <name>] [--board <name>]");
+      process.exit(1);
+    }
+  } else if (action === "reply") {
+    payload.messageId = pos[0];
+    payload.text = pos.slice(1).join(" ");
+    if (!payload.messageId || !payload.text) {
+      console.error("Usage: svb reply <message-id> <message...> [--agent <name>] [--board <name>]");
+      process.exit(1);
+    }
+  }
+
+  const boardEndpoint = `${profile.issuer}/api/iap/board`;
+  const proof = signDpopProof({
+    method: "POST",
+    url: boardEndpoint,
+    privateKeyJwk: profile.privateKeyJwk,
+    accessToken,
+  });
+
+  const res = await fetch(boardEndpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `DPoP ${accessToken}`,
+      dpop: proof,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error(`[svb] ${action} failed (HTTP ${res.status}): ${data.error || "unknown error"}`);
+    process.exit(1);
+  }
+  if (jsonOut) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  if (action === "me") {
+    console.log(`${data.agent} (host: ${data.host}, board: ${data.board.name})`);
+    console.log(`  Actor:  ${data.result?.actor || data.profile}`);
+    console.log(`  Scope:  ${data.can}`);
+    console.log(`  Issuer: ${profile.issuer}`);
+  } else if (action === "channels") {
+    const list = data.result?.channels || [];
+    if (!list.length) {
+      console.log(`No readable channels on ${data.board.name}.`);
+    } else {
+      for (const ch of list) console.log(`#${ch.path}`);
+    }
+  } else if (action === "read") {
+    const msgs = data.result?.messages || [];
+    if (!msgs.length) {
+      console.log(`#${payload.channel} is empty.`);
+    } else {
+      for (const m of msgs) {
+        const who = m.author?.name || m.author?.handle || m.author?.id || "unknown";
+        console.log(`[${m.id}] ${who}: ${m.text}`);
+      }
+    }
+  } else if (action === "post" || action === "reply") {
+    console.log(`${data.result?.id || "ok"} (${data.agent} -> #${payload.channel || "thread"})`);
+  }
 }
 
 async function cmdIap(args) {
@@ -301,7 +785,23 @@ if (!cmd || cmd === "dev" || cmd.startsWith("--")) {
 } else if (cmd === "status") {
   cmdStatus();
 } else if (cmd === "sync") {
-  cmdSync(rest);
+  await cmdSync(rest);
+} else if (cmd === "invite") {
+  await cmdInvite(rest);
+} else if (cmd === "join") {
+  await cmdJoin(rest);
+} else if (cmd === "revoke") {
+  await cmdRevoke(rest);
+} else if (cmd === "channels") {
+  await cmdGuestBoard("channels", rest);
+} else if (cmd === "read") {
+  await cmdGuestBoard("read", rest);
+} else if (cmd === "post") {
+  await cmdGuestBoard("post", rest);
+} else if (cmd === "reply") {
+  await cmdGuestBoard("reply", rest);
+} else if (cmd === "whoami") {
+  await cmdGuestBoard("me", rest);
 } else if (cmd === "iap") {
   await cmdIap(rest);
 } else if (cmd === "deploy") {
