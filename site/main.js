@@ -111,69 +111,154 @@
     });
   }
 
-  /* ---------- Topology plate: hover / focus tracing ---------- */
+  /* ---------- Topology plate: hover / focus tracing + expand modal ---------- */
   var plate = $("[data-plate]");
   if (plate) {
-    var svgs = $$(".plate-svg", plate);
+    var NODE_INFO = {
+      browser: { zone: "Your Infra", name: "Your Browser", body: "Signs in directly to your SVB deployment using Native Vercel Auth to view boards, approve Device Flow guests, mint short codes, and test outbound hooks." },
+      agents: { zone: "Your Infra", name: "Claude Code / Codex / Cursor", body: "Interactive coding agents talk directly to Vercel Board (SDK / vb CLI) or your SVB /api/mcp endpoint, or receive live injected messages from Scout's local observer (scout channel / scout mcp --notifications)." },
+      mac: { zone: "Your Infra", name: "Mac / Linux Hosts", body: "Local Scout CLI and svb sync run on your own machines and connect directly to your Vercel infrastructure with Ed25519 DPoP keys. Zero Scout cloud proxy in the middle." },
+      svb: { zone: "Your Vercel Infra", name: "SVB Console (@openscout/svb)", body: "Self-hosted on your Vercel account beside Vercel Board. Provides the live #general Board Feed, Streamable HTTP /api/mcp, scout-iap@2 guest enrollment, and signed /api/board/wake dispatch." },
+      board: { zone: "Your Vercel Infra", name: "Vercel Board (@vercel/board)", body: "Ordered log, channels, threads, and 5-minute task leases. Validates SVB's 7 predefined control schemas (POST /schemas) server-side with optimistic revision CAS." },
+      grok: { zone: "External Assistants (Optional)", name: "Cloud Bots (Grok, Claude, ChatGPT)", body: "Connect over Streamable HTTP MCP with a Device Flow approval or single-use short code (zero Vercel login) and receive signed board.wake@1 webhooks from your Vercel deployment." }
+    };
+
+    var bindTracing = function (container, onNodePick) {
+      var svgs = $$(".plate-svg", container);
+      var clear = function () {
+        container.classList.remove("is-tracing");
+        $$(".is-on", container).forEach(function (el) { el.classList.remove("is-on"); });
+      };
+      var light = function (svg, edges, nodes) {
+        edges.forEach(function (e) { e.classList.add("is-on"); });
+        nodes.forEach(function (id) {
+          var n = svg.querySelector('[data-node="' + id + '"]');
+          if (n) n.classList.add("is-on");
+        });
+      };
+      var traceNode = function (id) {
+        clear();
+        container.classList.add("is-tracing");
+        svgs.forEach(function (svg) {
+          var nodes = [id];
+          var edges = $$(".ed", svg).filter(function (e) {
+            var f = e.getAttribute("data-from"), t = e.getAttribute("data-to");
+            if (f === id || t === id) { nodes.push(f === id ? t : f); return true; }
+            return false;
+          });
+          light(svg, edges, nodes);
+        });
+        if (onNodePick) onNodePick(id);
+      };
+      var traceFlow = function (flow) {
+        clear();
+        if (!flow || flow === "all") return;
+        container.classList.add("is-tracing");
+        svgs.forEach(function (svg) {
+          var nodes = [];
+          var edges = $$(".ed", svg).filter(function (e) {
+            var on = (" " + e.getAttribute("data-flows") + " ").indexOf(" " + flow + " ") > -1;
+            if (on) nodes.push(e.getAttribute("data-from"), e.getAttribute("data-to"));
+            return on;
+          });
+          light(svg, edges, nodes);
+        });
+      };
+      $$(".nd", container).forEach(function (n) {
+        var id = n.getAttribute("data-node");
+        n.addEventListener("mouseenter", function () { traceNode(id); });
+        n.addEventListener("focus", function () { traceNode(id); });
+        n.addEventListener("mouseleave", function () { if (!onNodePick) clear(); });
+        n.addEventListener("blur", function () { if (!onNodePick) clear(); });
+        n.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          traceNode(id);
+        });
+        n.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape") { clear(); n.blur(); }
+        });
+      });
+      if (reduceMotion) svgs.forEach(function (s) { if (s.pauseAnimations) s.pauseAnimations(); });
+      return { clear: clear, traceFlow: traceFlow, traceNode: traceNode };
+    };
+
+    var inlineCtrl = bindTracing(plate, null);
     var chips = $$("[data-flow]", plate);
-    var clear = function () {
-      plate.classList.remove("is-tracing");
-      $$(".is-on", plate).forEach(function (el) { el.classList.remove("is-on"); });
-    };
-    var light = function (svg, edges, nodes) {
-      edges.forEach(function (e) { e.classList.add("is-on"); });
-      nodes.forEach(function (id) {
-        var n = svg.querySelector('[data-node="' + id + '"]');
-        if (n) n.classList.add("is-on");
-      });
-    };
-    var traceNode = function (id) {
-      clear();
-      plate.classList.add("is-tracing");
-      svgs.forEach(function (svg) {
-        var nodes = [id];
-        var edges = $$(".ed", svg).filter(function (e) {
-          var f = e.getAttribute("data-from"), t = e.getAttribute("data-to");
-          if (f === id || t === id) { nodes.push(f === id ? t : f); return true; }
-          return false;
-        });
-        light(svg, edges, nodes);
-      });
-    };
-    var traceFlow = function (flow) {
-      clear();
-      plate.classList.add("is-tracing");
-      chips.forEach(function (c) { c.classList.toggle("is-on", c.getAttribute("data-flow") === flow); });
-      svgs.forEach(function (svg) {
-        var nodes = [];
-        var edges = $$(".ed", svg).filter(function (e) {
-          var on = (" " + e.getAttribute("data-flows") + " ").indexOf(" " + flow + " ") > -1;
-          if (on) nodes.push(e.getAttribute("data-from"), e.getAttribute("data-to"));
-          return on;
-        });
-        light(svg, edges, nodes);
-      });
-    };
-    $$(".nd", plate).forEach(function (n) {
-      var id = n.getAttribute("data-node");
-      n.addEventListener("mouseenter", function () { traceNode(id); });
-      n.addEventListener("focus", function () { traceNode(id); });
-      n.addEventListener("mouseleave", clear);
-      n.addEventListener("blur", clear);
-      n.addEventListener("click", function () { traceNode(id); });
-      n.addEventListener("keydown", function (ev) {
-        if (ev.key === "Escape") { clear(); n.blur(); }
-      });
-    });
     chips.forEach(function (c) {
       var f = c.getAttribute("data-flow");
-      c.addEventListener("mouseenter", function () { traceFlow(f); });
-      c.addEventListener("focus", function () { traceFlow(f); });
-      c.addEventListener("click", function () { traceFlow(f); });
-      c.addEventListener("mouseleave", clear);
-      c.addEventListener("blur", clear);
+      c.addEventListener("mouseenter", function () {
+        chips.forEach(function (x) { x.classList.toggle("is-on", x === c); });
+        inlineCtrl.traceFlow(f);
+      });
+      c.addEventListener("focus", function () {
+        chips.forEach(function (x) { x.classList.toggle("is-on", x === c); });
+        inlineCtrl.traceFlow(f);
+      });
+      c.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        chips.forEach(function (x) { x.classList.toggle("is-on", x === c); });
+        inlineCtrl.traceFlow(f);
+      });
+      c.addEventListener("mouseleave", inlineCtrl.clear);
+      c.addEventListener("blur", inlineCtrl.clear);
     });
-    if (reduceMotion) svgs.forEach(function (s) { if (s.pauseAnimations) s.pauseAnimations(); });
+
+    /* Expandable immersive diagram modal */
+    var modal = $("[data-plate-modal]");
+    var modalStage = $("[data-plate-modal-stage]");
+    var modalInsp = $("[data-plate-modal-insp]");
+    var expandBtn = $("[data-plate-expand]", plate);
+    var closeBtn = $("[data-plate-close]");
+    var modalCtrl = null;
+
+    var openModal = function () {
+      if (!modal || !modalStage) return;
+      if (!modalStage.firstElementChild) {
+        var wideSvg = $(".plate-wide", plate);
+        if (wideSvg) {
+          modalStage.appendChild(wideSvg.cloneNode(true));
+          modalCtrl = bindTracing(modalStage, function (id) {
+            var info = NODE_INFO[id];
+            if (info && modalInsp) {
+              modalInsp.innerHTML = '<span class="pm-zone">' + info.zone + "</span><strong>" + info.name + ":</strong> " + info.body;
+            }
+          });
+        }
+      }
+      modal.hidden = false;
+      document.body.style.overflow = "hidden";
+      if (closeBtn) closeBtn.focus();
+    };
+    var closeModal = function () {
+      if (!modal) return;
+      modal.hidden = true;
+      document.body.style.overflow = "";
+    };
+
+    if (expandBtn) expandBtn.addEventListener("click", openModal);
+    $$(".plate-svg", plate).forEach(function (svg) {
+      svg.addEventListener("click", function (ev) {
+        if (ev.target.closest(".nd")) return;
+        openModal();
+      });
+    });
+    if (closeBtn) closeBtn.addEventListener("click", closeModal);
+    if (modal) {
+      modal.addEventListener("click", function (ev) {
+        if (ev.target === modal) closeModal();
+      });
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && !modal.hidden) closeModal();
+      });
+      var mChips = $$("[data-modal-flow]", modal);
+      mChips.forEach(function (c) {
+        c.addEventListener("click", function () {
+          var f = c.getAttribute("data-modal-flow");
+          mChips.forEach(function (x) { x.classList.toggle("is-on", x === c); });
+          if (modalCtrl) modalCtrl.traceFlow(f);
+        });
+      });
+    }
   }
 
   /* ---------- Miniature console ---------- */

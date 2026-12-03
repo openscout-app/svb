@@ -254,8 +254,92 @@ button { font: inherit; }
 
 /* ---------- Topology plate (postage stamp) ---------- */
 .plate { margin: 0; min-width: 0; }
-.plate-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.plate-svg { width: 100%; height: auto; display: block; overflow: visible; cursor: zoom-in; }
 .plate-tall { display: none; }
+
+.brand-dual { display: inline-flex; align-items: center; gap: 5px; }
+.brand-sep { font: 500 11px/1 var(--font-mono); color: var(--ink-3); }
+.brand-tri { width: 14px; height: 14px; display: block; }
+
+.zone-box { fill: transparent; stroke-width: 1.1; }
+.zone-local .zone-box { fill: rgba(61, 214, 158, 0.04); stroke: rgba(61, 214, 158, 0.4); stroke-dasharray: 4 3; }
+.zone-vercel .zone-box { fill: rgba(226, 169, 76, 0.06); stroke: rgba(226, 169, 76, 0.58); }
+.zone-cloud .zone-box { fill: rgba(122, 176, 232, 0.04); stroke: rgba(122, 176, 232, 0.34); stroke-dasharray: 3 3; }
+.zone-lbl { fill: var(--pl-ink-2); font: 600 7.4px var(--font-mono); letter-spacing: .12em; }
+.zone-vercel .zone-lbl { fill: #e2a94c; }
+[data-theme="light"] .zone-vercel .zone-lbl { fill: #875c15; }
+.zone-tri { fill: #e2a94c; }
+[data-theme="light"] .zone-tri { fill: #875c15; }
+.zone-note { fill: var(--pl-ink-3); font: 400 7.5px var(--font-mono); }
+
+.schema-stamp-box { fill: var(--pl-paper); stroke: var(--pl-line); stroke-width: 1; }
+.schema-stamp-h { fill: #e2a94c; font: 600 7.2px var(--font-mono); letter-spacing: .07em; }
+[data-theme="light"] .schema-stamp-h { fill: #875c15; }
+.schema-stamp-t { fill: var(--pl-ink-2); font: 400 7.5px var(--font-mono); }
+.schema-stamp-ok { fill: var(--green); font: 500 7.3px var(--font-mono); }
+
+.nd-accent .nd-box { stroke: rgba(226, 169, 76, 0.72); }
+.ic-amber { stroke: #e2a94c; fill: none; stroke-width: 1.2; }
+.ic-amber-fill { fill: #e2a94c; stroke: none; }
+[data-theme="light"] .ic-amber { stroke: #875c15; }
+[data-theme="light"] .ic-amber-fill { fill: #875c15; }
+.led-amber { fill: #e2a94c; }
+
+.fc-direct { background: #3dd69e; }
+.plate-expand-btn, .plate-close-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
+  font: 500 11.5px/1 var(--font-mono); color: var(--ink);
+  background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 999px; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.plate-expand-btn svg { width: 12px; height: 12px; }
+.plate-expand-btn:hover, .plate-close-btn:hover { border-color: var(--ink-2); background: var(--surface-2); }
+
+/* Immersive expanded topology modal */
+.plate-modal {
+  position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(5, 6, 9, 0.84); backdrop-filter: blur(8px);
+}
+.plate-modal[hidden] { display: none; }
+.plate-modal-card {
+  width: min(1240px, 95vw); max-height: 92vh; display: flex; flex-direction: column;
+  border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden;
+  background: var(--bg); box-shadow: 0 28px 80px rgba(0, 0, 0, .55);
+}
+.plate-modal-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface-1);
+}
+.plate-modal-stage { padding: 18px 22px; overflow: auto; background: var(--pl-field); }
+.plate-modal-stage .plate-svg { display: block !important; width: 100%; max-height: 68vh; cursor: default; }
+.plate-modal-insp {
+  padding: 13px 18px; border-top: 1px solid var(--line); background: var(--bg);
+  font: 400 13px/1.5 var(--font-sans); color: var(--ink-2);
+}
+.plate-modal-insp strong { color: var(--ink); font-weight: 600; }
+.plate-modal-insp .pm-zone {
+  display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 4px;
+  background: rgba(226, 169, 76, 0.14); color: #e2a94c; font: 500 11px/1.2 var(--font-mono); text-transform: uppercase;
+}
+[data-theme="light"] .plate-modal-insp .pm-zone { color: #875c15; background: rgba(135, 92, 21, 0.1); }
+.plate-modal-stage.is-tracing .ed { opacity: .18; }
+.plate-modal-stage.is-tracing .nd { opacity: .32; }
+.plate-modal-stage.is-tracing .ed.is-on, .plate-modal-stage.is-tracing .nd.is-on { opacity: 1; }
+
+/* Launch film showcase */
+.film-section { padding: 28px var(--pad) 0; }
+.film-card { border: 1px solid var(--line-2); border-radius: var(--r); overflow: hidden; background: #09090b; }
+.film-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  padding: 11px 16px; background: #111115; border-bottom: 1px solid #23242b;
+  font: 500 11.5px/1.3 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: #b7b9c2;
+}
+.film-bar-l { display: inline-flex; align-items: center; gap: 10px; color: #f4f4f7; }
+.film-tag { padding: 2px 7px; border-radius: 3px; background: rgba(226, 169, 76, .16); color: #e2a94c; font-size: 10.5px; }
+.film-link { color: #b7b9c2; text-decoration: none; }
+.film-link:hover { color: #f4f4f7; }
+.film-stage { background: #09090b; }
+.film-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #09090b; }
 
 .field { fill: var(--pl-field); }
 .inner { fill: none; stroke: var(--pl-line); stroke-width: 1; }
