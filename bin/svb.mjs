@@ -177,6 +177,7 @@ async function guestHostCheckin(args, nextState = "online") {
       "content-type": "application/json",
       authorization: `DPoP ${accessToken}`,
       dpop: proof,
+      ...(profile.bypass ? { "x-vercel-protection-bypass": profile.bypass } : {}),
     },
     body: JSON.stringify({
       action: "host-checkin",
@@ -271,7 +272,7 @@ async function cmdDeploy(args) {
   const team = flagValue(args, "--team") || session.team;
   const project = flagValue(args, "--project") || process.env.VERCEL_PROJECT?.trim() || session.projectName || "scout-board-console";
   const boards = flagValue(args, "--boards") || process.env.VERCEL_BOARDS?.trim() || process.env.VERCEL_BOARD?.trim() || "";
-  const useVercelSso = hasFlag(args, "--vercel-sso");
+  const useConsoleToken = hasFlag(args, "--console-token") || Boolean(process.env.CONSOLE_ACCESS_TOKEN?.trim());
 
   if (!team) {
     console.error("[svb] Pass --team <vercel-team-slug> (or run `vercel switch <team>` first).");
@@ -289,20 +290,39 @@ async function cmdDeploy(args) {
   const dpopSecret = process.env.SVB_DPOP_SIGNING_SECRET?.trim()
     ? { value: process.env.SVB_DPOP_SIGNING_SECRET.trim(), filePath: null, created: false }
     : loadOrCreateProjectSecret(project, "dpop-signing-secret", 32);
-  const consoleToken = process.env.CONSOLE_ACCESS_TOKEN?.trim()
-    ? { value: process.env.CONSOLE_ACCESS_TOKEN.trim(), filePath: null, created: false }
-    : loadOrCreateProjectSecret(project, "console-token", 24);
+  const adminToken = process.env.SVB_ADMIN_TOKEN?.trim()
+    ? { value: process.env.SVB_ADMIN_TOKEN.trim(), filePath: null, created: false }
+    : loadOrCreateProjectSecret(project, "admin-token", 24);
 
   console.log("[svb] Configuring encrypted production environment variables...");
   const envVars = [
     ["VERCEL_TOKEN", session.token],
     ["VERCEL_TEAM", team],
     ["SVB_DPOP_SIGNING_SECRET", dpopSecret.value],
+    ["SVB_ADMIN_TOKEN", adminToken.value],
   ];
-  if (!useVercelSso) {
+  if (useConsoleToken) {
+    const consoleToken = process.env.CONSOLE_ACCESS_TOKEN?.trim()
+      ? { value: process.env.CONSOLE_ACCESS_TOKEN.trim(), filePath: null, created: false }
+      : loadOrCreateProjectSecret(project, "console-token", 24);
     envVars.push(["CONSOLE_ACCESS_TOKEN", consoleToken.value]);
+    envVars.push(["SVB_VERCEL_SSO", "0"]);
+  } else {
+    envVars.push(["SVB_VERCEL_SSO", "1"]);
+    // Remove any stale CONSOLE_ACCESS_TOKEN so the browser uses Native Vercel Authentication directly.
+    runVercel(["env", "rm", "CONSOLE_ACCESS_TOKEN", "production", "--yes", ...scopeArgs, ...authArgs], {
+      cwd: deployCwd,
+      capture: true,
+    });
   }
-  if (boards) envVars.push(["VERCEL_BOARDS", boards]);
+  if (boards) {
+    envVars.push(["VERCEL_BOARDS", boards]);
+  } else {
+    runVercel(["env", "rm", "VERCEL_BOARDS", "production", "--yes", ...scopeArgs, ...authArgs], {
+      cwd: deployCwd,
+      capture: true,
+    });
+  }
 
   for (const [key, val] of envVars) {
     const add = runVercel(["env", "add", key, "production", "--force", ...scopeArgs, ...authArgs], {
@@ -317,11 +337,11 @@ async function cmdDeploy(args) {
     }
   }
 
-  if (useVercelSso) {
-    console.log("[svb] Enabling Vercel Authentication login door on production...");
+  if (!useConsoleToken) {
+    console.log("[svb] Enabling Native Vercel Authentication + Automation Bypass for guest endpoints...");
     try {
-      const ssoUrl = `${VERCEL_API}/v9/projects/${encodeURIComponent(project)}?slug=${encodeURIComponent(team)}`;
-      const res = await fetch(ssoUrl, {
+      const projUrl = `${VERCEL_API}/v9/projects/${encodeURIComponent(project)}?slug=${encodeURIComponent(team)}`;
+      const res = await fetch(projUrl, {
         method: "PATCH",
         redirect: "error",
         headers: {
@@ -331,33 +351,54 @@ async function cmdDeploy(args) {
         body: JSON.stringify({ ssoProtection: { deploymentType: "all" } }),
       });
       if (res.ok) {
-        console.log("[svb] Vercel Authentication enabled for all deployments.");
+        console.log("[svb] Native Vercel Authentication enabled (sign in directly with your Vercel account in any browser).");
       } else {
         console.warn(`[svb] Could not enable Vercel Authentication automatically (HTTP ${res.status}).`);
       }
-    } catch (err) {
-      console.warn(`[svb] Skipped automatic SSO protection: ${err?.message || err}`);
-    }
-  } else {
-    // Ensure Vercel edge SSO does not block guest machines (/api/iap/*) or assistants (/api/mcp, /agents.md);
-    // the human Console UI and owner APIs are gated by CONSOLE_ACCESS_TOKEN instead.
-    try {
-      const ssoUrl = `${VERCEL_API}/v9/projects/${encodeURIComponent(project)}?slug=${encodeURIComponent(team)}`;
-      await fetch(ssoUrl, {
-        method: "PATCH",
+
+      // Ensure Protection Bypass for Automation exists so guest machines & assistants can reach /api/iap/join and /api/mcp.
+      const getRes = await fetch(projUrl, {
+        method: "GET",
         redirect: "error",
-        headers: {
-          authorization: `Bearer ${session.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ ssoProtection: null }),
+        headers: { authorization: `Bearer ${session.token}`, accept: "application/json" },
       });
-    } catch {
-      // Non-fatal if project SSO is managed manually.
-    }
-    if (consoleToken.filePath) {
-      console.log(`[svb] Console login token stored locally (chmod 600): ${consoleToken.filePath}`);
-      console.log("[svb] Owner UI + invite APIs are gated by CONSOLE_ACCESS_TOKEN; guests and assistants connect via /api/iap/* and /api/mcp with temporary short codes.");
+      let bypassSecret = "";
+      if (getRes.ok) {
+        const projData = await getRes.json();
+        const existingBypass = projData?.protectionBypass && typeof projData.protectionBypass === "object"
+          ? Object.keys(projData.protectionBypass).find((k) => projData.protectionBypass[k]?.scope === "automation-bypass")
+          : "";
+        if (existingBypass) {
+          bypassSecret = existingBypass;
+        }
+      }
+      if (!bypassSecret) {
+        const bypassUrl = `${VERCEL_API}/v1/projects/${encodeURIComponent(project)}/protection-bypass?slug=${encodeURIComponent(team)}`;
+        const genRes = await fetch(bypassUrl, {
+          method: "PATCH",
+          redirect: "error",
+          headers: {
+            authorization: `Bearer ${session.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ generate: {} }),
+        });
+        if (genRes.ok) {
+          const genData = await genRes.json();
+          const generated = genData?.protectionBypass && typeof genData.protectionBypass === "object"
+            ? Object.keys(genData.protectionBypass).find((k) => genData.protectionBypass[k]?.scope === "automation-bypass")
+            : "";
+          if (generated) bypassSecret = generated;
+        }
+      }
+      if (bypassSecret) {
+        const bypassPath = projectSecretPath(project, "automation-bypass");
+        mkdirSync(dirname(bypassPath), { recursive: true });
+        writeFileSync(bypassPath, `${bypassSecret}\n`, { mode: 0o600 });
+        console.log(`[svb] Automation bypass secret synced locally (chmod 600): ${bypassPath}`);
+      }
+    } catch (err) {
+      console.warn(`[svb] Skipped automatic SSO/bypass configuration: ${err?.message || err}`);
     }
   }
 
@@ -403,15 +444,28 @@ function positionalArgs(args, valuedFlags = []) {
 }
 
 function consoleAuthHeaders(args) {
-  let token = flagValue(args, "--token") || process.env.CONSOLE_ACCESS_TOKEN?.trim() || "";
+  const project = flagValue(args, "--project") || process.env.VERCEL_PROJECT?.trim() || "scout-board-console";
+  let token = flagValue(args, "--token") || process.env.SVB_ADMIN_TOKEN?.trim() || process.env.CONSOLE_ACCESS_TOKEN?.trim() || "";
   if (!token) {
-    const project = flagValue(args, "--project") || process.env.VERCEL_PROJECT?.trim() || "scout-board-console";
-    const saved = projectSecretPath(project, "console-token");
-    if (existsSync(saved)) {
-      token = readFileSync(saved, "utf8").trim();
+    for (const secretName of ["admin-token", "console-token"]) {
+      const saved = projectSecretPath(project, secretName);
+      if (existsSync(saved)) {
+        token = readFileSync(saved, "utf8").trim();
+        if (token) break;
+      }
     }
   }
-  return token ? { authorization: `Bearer ${token}` } : {};
+  let bypass = flagValue(args, "--bypass") || process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim() || "";
+  if (!bypass) {
+    const savedBypass = projectSecretPath(project, "automation-bypass");
+    if (existsSync(savedBypass)) {
+      bypass = readFileSync(savedBypass, "utf8").trim();
+    }
+  }
+  return {
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+    ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+  };
 }
 
 function resolveIssuer(args) {
@@ -461,7 +515,11 @@ async function ensureFreshGuestLease(filePath, profile) {
   });
   const res = await fetch(tokenUrl, {
     method: "POST",
-    headers: { "content-type": "application/json", dpop: proof },
+    headers: {
+      "content-type": "application/json",
+      dpop: proof,
+      ...(profile.bypass ? { "x-vercel-protection-bypass": profile.bypass } : {}),
+    },
     body: JSON.stringify({
       host: profile.host,
       agent: profile.agent,
@@ -535,14 +593,15 @@ async function cmdInvite(args) {
 }
 
 async function cmdJoin(args) {
-  const pos = positionalArgs(args, ["--issuer", "--host"]);
+  const pos = positionalArgs(args, ["--issuer", "--host", "--bypass"]);
   const code = pos[0];
   if (!code) {
-    console.error("Usage: svb join <CODE> [--issuer <url>] [--host <name>]");
+    console.error("Usage: svb join <CODE> [--issuer <url>] [--host <name>] [--bypass <secret>]");
     process.exit(1);
   }
   const issuer = resolveIssuer(args);
   const host = flagValue(args, "--host") || process.env.SCOUT_HOST_NAME || hostname().replace(/\.local$/i, "");
+  const bypass = flagValue(args, "--bypass") || process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim() || "";
   const jsonOut = hasFlag(args, "--json");
 
   const pair = generateHostKeyPair();
@@ -554,6 +613,7 @@ async function cmdJoin(args) {
     headers: {
       "content-type": "application/json",
       dpop: proof,
+      ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
     },
     body: JSON.stringify({
       code,
@@ -573,6 +633,7 @@ async function cmdJoin(args) {
     agent: data.invite.agent,
     boards: data.identity.allowedBoards || [],
     can: data.identity.can,
+    ...(bypass ? { bypass } : {}),
     thumbprint: pair.thumbprint,
     privateKeyJwk: pair.privateJwk,
     publicKeyJwk: pair.publicJwk,
@@ -671,6 +732,7 @@ async function cmdGuestBoard(action, args) {
       "content-type": "application/json",
       authorization: `DPoP ${accessToken}`,
       dpop: proof,
+      ...(profile.bypass ? { "x-vercel-protection-bypass": profile.bypass } : {}),
     },
     body: JSON.stringify(payload),
   });

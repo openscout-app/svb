@@ -102,7 +102,9 @@ const state = {
   toast: null,
   toastTimer: null,
   inviteAgent: "grokbot",
+  inviteBoard: "",
   inviteCan: "general=read,post,react,label",
+  inviteTtl: 600,
   inviteBusy: false,
   latestInvite: null,
   guestIdentities: [],
@@ -703,16 +705,18 @@ function renderBoardsPage(board, computers) {
 
 function renderCommandsPage(board) {
   const team = state.team || "<your-vercel-team>";
-  const boardName = board?.name || "General";
+  const boardName = state.inviteBoard || board?.name || "General";
+  const boardOptions = state.boards.length ? state.boards.map((b) => b.name) : [boardName];
   const origin = location.origin;
   const agentsMdUrl = `${origin}/agents.md`;
   const mcpUrl = `${origin}/api/mcp`;
   const inv = state.latestInvite;
+  const invAgentsUrl = inv?.agentsUrl || agentsMdUrl;
   const assistantPrompt = inv
-    ? `Connect to our SVB board MCP server at ${inv.mcpUrl || mcpUrl} (instructions at ${agentsMdUrl}), call board_join with temporary code ${inv.code}, and post a quick hello in #general. No Vercel login is needed.`
+    ? `Connect to our SVB board MCP server at ${inv.mcpUrl || mcpUrl} (instructions at ${invAgentsUrl}), call board_join with temporary code ${inv.code}, and post a quick hello in #general. No Vercel login is needed.`
     : `Read ${agentsMdUrl} or connect MCP ${mcpUrl} to join our board with a temporary short code (no Vercel login needed).`;
   const machinePrompt = inv
-    ? `Install @openscout/svb and join our Vercel Board with temporary code ${inv.code} (zero Vercel login):\n\n  npm install -g @openscout/svb\n  svb join ${inv.code} --issuer ${inv.issuer || origin}\n  svb sync --once\n  svb whoami\n  svb post general "hello from ${inv.invite?.agent || state.inviteAgent}"`
+    ? `Install @openscout/svb and join our Vercel Board with temporary code ${inv.code} (zero Vercel login):\n\n  npm install -g @openscout/svb\n  ${inv.joinCommand || `svb join ${inv.code} --issuer ${inv.issuer || origin}`}\n  svb sync --once\n  svb whoami\n  svb post general "hello from ${inv.invite?.agent || state.inviteAgent}"`
     : `npx @openscout/svb invite ${state.inviteAgent || "grokbot"} --board ${JSON.stringify(boardName)} --can ${JSON.stringify(state.inviteCan || "general=read,post,react,label")} --issuer ${origin}`;
   const activeGuests = (state.guestIdentities || []).filter((g) => !g.revoked);
 
@@ -756,8 +760,16 @@ function renderCommandsPage(board) {
             <span class="sf-dim sf-small">Board: ${esc(boardName)} · MCP: ${esc(mcpUrl)}</span>
           </div>
           <form id="invite-form" class="sf-invite-row">
+            <select id="invite-board" class="sf-input" aria-label="Board">
+              ${boardOptions.map((name) => `<option value="${esc(name)}" ${name === boardName ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
             <input id="invite-agent" class="sf-input" type="text" placeholder="Agent or host name (e.g. grokbot)" value="${esc(state.inviteAgent)}" required />
             <input id="invite-can" class="sf-input sf-input-wide" type="text" placeholder="Channel scope (e.g. general=read,post,react,label)" value="${esc(state.inviteCan)}" />
+            <select id="invite-ttl" class="sf-input" style="min-width:90px" aria-label="Code TTL">
+              <option value="600" ${state.inviteTtl === 600 ? "selected" : ""}>10m TTL</option>
+              <option value="1200" ${state.inviteTtl === 1200 ? "selected" : ""}>20m TTL</option>
+              <option value="3600" ${state.inviteTtl === 3600 ? "selected" : ""}>60m TTL</option>
+            </select>
             <button type="submit" class="btn btn-primary" ${state.inviteBusy ? "disabled" : ""}>${state.inviteBusy ? "Minting…" : "Generate code"}</button>
           </form>
           ${inv ? `
@@ -896,8 +908,8 @@ function render() {
   if (state.authRequired) {
     root.innerHTML = `
       <div style="height:100%;display:grid;place-items:center;padding:24px;background:var(--frame-bg)">
-        <form class="sf-panel" id="auth-form" style="width:min(380px,100%);gap:12px">
-          <div style="display:flex;align-items:center;gap:8px">${scoutMarkSvg()}<b>Scout</b><span class="sf-dim sf-small">Self-hosted</span></div>
+        <form class="sf-panel" id="auth-form" style="width:min(380px,100%);gap:12px;color:var(--ink)">
+          <div style="display:flex;align-items:center;gap:8px;color:var(--ink)">${scoutMarkSvg()}<b style="color:var(--ink)">Scout</b><span class="sf-dim sf-small">Self-hosted</span></div>
           <p class="sf-dim sf-small">Enter your console access token to continue.</p>
           <input class="sf-input sf-mono" id="auth-token" type="password" placeholder="Access token" required autocomplete="current-password" />
           ${state.authError ? `<p class="sf-err sf-small">${esc(state.authError)}</p>` : ""}
@@ -1223,20 +1235,26 @@ function render() {
   if (inviteForm) {
     inviteForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const boardInput = document.getElementById("invite-board");
       const agentInput = document.getElementById("invite-agent");
       const canInput = document.getElementById("invite-can");
+      const ttlInput = document.getElementById("invite-ttl");
+      const chosenBoard = (boardInput?.value || board?.name || "").trim();
       const agent = (agentInput?.value || "").trim() || "grokbot";
       const can = (canInput?.value || "").trim();
+      const ttlSeconds = Number(ttlInput?.value || 600);
+      state.inviteBoard = chosenBoard;
       state.inviteAgent = agent;
       state.inviteCan = can;
+      state.inviteTtl = ttlSeconds;
       state.inviteBusy = true;
       render();
       try {
         const created = await apiPost("/api/iap/invites", {
           agent,
-          ...(board?.name ? { boards: [board.name] } : {}),
+          ...(chosenBoard ? { boards: [chosenBoard] } : {}),
           ...(can ? { can } : {}),
-          ttlSeconds: 600,
+          ttlSeconds,
         });
         state.latestInvite = created;
         await loadGuestIdentities();

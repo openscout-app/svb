@@ -11,6 +11,7 @@ import {
 import { runScopedBoardAction, runScopedHostCheckin } from "../lib/control-plane.mjs";
 import { openDurableRegistry } from "../lib/iap-store.mjs";
 import { handleMcpJsonRpc } from "../lib/mcp-board.mjs";
+import { isAuthConfigured, isAuthorized } from "../lib/auth.mjs";
 
 test("self-serve DPoP issues sender-constrained tokens and blocks stolen-token, replay, tamper, and revoked hosts", async () => {
   resetDevIapState();
@@ -579,4 +580,56 @@ test("durable scout-iap@1 store + /api/mcp lets Grokbot join with a short code a
   assert.equal(checkin.host, "mac-studio-guest");
   assert.equal(checkin.state, "online");
   assert.ok(Array.isArray(checkin.following));
+});
+
+test("Native Vercel Auth mode lets Vercel-logged-in browsers in, isolates guest bypass secrets, and stores keyed HMAC hashes", () => {
+  const env = {
+    VERCEL: "1",
+    SVB_VERCEL_SSO: "1",
+    SVB_ADMIN_TOKEN: "owner-cli-admin-secret",
+    SVB_DPOP_SIGNING_SECRET: "keyed-hmac-signing-secret-32-bytes",
+  };
+  assert.equal(isAuthConfigured(env), false);
+
+  // Human browser with Vercel SSO cookie passes.
+  const humanJwt = `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: "user_123" })).toString("base64url")}.sig`;
+  assert.equal(
+    isAuthorized({ url: "/api/boards", headers: { cookie: `_vercel_jwt=${humanJwt}` } }, env),
+    true,
+  );
+
+  // Guest holding the automation bypass secret cannot touch owner routes (header or query).
+  assert.equal(
+    isAuthorized({ url: "/api/iap/invites", headers: { "x-vercel-protection-bypass": "bypass123" } }, env),
+    false,
+  );
+  assert.equal(
+    isAuthorized({ url: "/api/boards?x-vercel-protection-bypass=bypass123", headers: { cookie: `_vercel_jwt=${humanJwt}` } }, env),
+    false,
+  );
+
+  // Unauthenticated request without Vercel cookie fails.
+  assert.equal(isAuthorized({ url: "/api/boards", headers: {} }, env), false);
+
+  // Owner CLI with bypass + SVB_ADMIN_TOKEN succeeds.
+  assert.equal(
+    isAuthorized(
+      {
+        url: "/api/iap/invites",
+        headers: {
+          "x-vercel-protection-bypass": "bypass123",
+          authorization: "Bearer owner-cli-admin-secret",
+        },
+      },
+      env,
+    ),
+    true,
+  );
+
+  // Short-code invite uses keyed HMAC (never plaintext or unsalted SHA-256).
+  const reg = createIdentityRegistry({ env });
+  const created = reg.createInvite({ agent: "grokbot", boards: ["General"] });
+  const exported = reg.exportState();
+  assert.ok(exported.invites[0].codeHash.startsWith("hmac:"));
+  assert.notEqual(exported.invites[0].codeHash, created.code);
 });

@@ -5,7 +5,7 @@ import { openDurableRegistry } from "../../lib/iap-store.mjs";
 
 export default async function handler(req, res) {
   if (!isAuthorized(req)) {
-    sendJson(res, 401, { error: "Console access token required", authRequired: true });
+    sendJson(res, 401, { error: "Owner authentication required", authRequired: Boolean(process.env.CONSOLE_ACCESS_TOKEN?.trim()) });
     return;
   }
   const issuer = resolveRequestOrigin(req);
@@ -25,13 +25,18 @@ export default async function handler(req, res) {
       const body = await readJsonBody(req);
       const { code, ttlSeconds, invite } = registry.createInvite(body);
       await store.save();
+      const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim() || "";
+      const bypassQuery = bypass ? `?x-vercel-protection-bypass=${encodeURIComponent(bypass)}` : "";
       sendJson(res, 201, {
         code,
         ttlSeconds,
         issuer,
-        mcpUrl: `${issuer}/api/mcp`,
+        mcpUrl: `${issuer}/api/mcp${bypassQuery}`,
+        agentsUrl: `${issuer}/agents.md${bypassQuery}`,
         invite,
-        joinCommand: `npx @openscout/svb join ${code} --issuer ${issuer}`,
+        joinCommand: bypass
+          ? `npx @openscout/svb join ${code} --issuer ${issuer} --bypass ${bypass}`
+          : `npx @openscout/svb join ${code} --issuer ${issuer}`,
       });
       return;
     }
