@@ -2046,11 +2046,11 @@ function render() {
 
   if (state.authRequired) {
     root.innerHTML = `
-      <div style="height:100%;display:grid;place-items:center;padding:24px;background:var(--frame-bg)">
-        <form class="sf-panel" id="auth-form" style="width:min(380px,100%);gap:12px;color:var(--ink)">
-          <div style="display:flex;align-items:center;gap:8px;color:var(--ink)">${scoutMarkSvg()}<b style="color:var(--ink)">Scout</b><span class="sf-dim sf-small">Self-hosted</span></div>
-          <p class="sf-dim sf-small">Enter your console access token to continue.</p>
-          <input class="sf-input sf-mono" id="auth-token" type="password" placeholder="Access token" required autocomplete="current-password" />
+      <div class="sf-auth-wrap">
+        <form class="sf-panel" id="auth-form">
+          <div style="display:flex;align-items:center;gap:8px;color:var(--ink)">${scoutMarkSvg()}<b style="font-size:14px;letter-spacing:-0.015em;color:var(--ink)">Scout</b><span class="sf-brand-sub">SVB</span></div>
+          <p class="sf-dim sf-small">Sign in with your console access token to manage boards, hooks, and guests.</p>
+          <input class="sf-input sf-mono" id="auth-token" type="password" placeholder="Console access token" required autocomplete="current-password" />
           ${state.authError ? `<p class="sf-err sf-small">${esc(state.authError)}</p>` : ""}
           <button class="btn btn--primary" type="submit">Sign in</button>
         </form>
