@@ -2387,15 +2387,15 @@ function render() {
       state.demoIntroOpen = false;
       try { sessionStorage.setItem("scout-vc:demo-intro-seen", "1"); } catch {}
       if (target === "hosts") {
-        setPage("hosts");
+        go("hosts");
       } else if (target === "feed") {
         state.tab = "feed";
-        setPage("boards");
+        go("boards");
       } else if (target === "hooks") {
         state.tab = "hooks";
-        setPage("boards");
+        go("boards");
       } else if (target === "access") {
-        setPage("access");
+        go("access");
       } else {
         render();
       }
