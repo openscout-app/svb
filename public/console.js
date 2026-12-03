@@ -514,15 +514,24 @@ function renderGuestsRosterSection() {
         ${awaitingClaim.map((r) => {
           const host = r.enrolledHost || r.host;
           const boardLabel = (r.boards || []).join(", ") || "General";
+          const metaParts = [
+            r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP",
+            host && host !== r.agent ? host : null,
+            boardLabel,
+            r.can || "*",
+          ].filter(Boolean);
           return `
             <div class="sf-req sf-guest-row sf-guest-row--approved" data-guest-host="${esc(host)}" data-awaiting-claim="true">
-              <div class="sf-req-head">
-                <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
-                <span class="sf-ok-tag">${CHECK_SVG}approved</span>
-                <span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>
-                ${r.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${r.webhookUrl}`)}">webhook</span>` : ""}
-                <span class="sf-dim sf-small sf-guest-meta">${esc(r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")} · ${esc(boardLabel)} · ${esc(r.can || "*")}</span>
-                <span class="sf-spacer"></span>
+              <div class="sf-guest-layout">
+                <div class="sf-guest-info">
+                  <div class="sf-guest-top">
+                    <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
+                    <span class="sf-ok-tag">${CHECK_SVG}approved</span>
+                    <span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>
+                    ${r.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${r.webhookUrl}`)}">webhook</span>` : ""}
+                  </div>
+                  <div class="sf-dim sf-small sf-mono sf-guest-meta">${esc(metaParts.join(" · "))}</div>
+                </div>
                 <div class="sf-req-actions">
                   <button type="button" class="btn" data-open-feed-board="${esc((r.boards || [])[0] || "")}">Open Board Feed</button>
                 </div>
@@ -534,14 +543,23 @@ function renderGuestsRosterSection() {
           const agentLabel = (g.allowedAgents || []).join(", ") || g.host;
           const boardLabel = (g.allowedBoards || ["*"]).join(", ");
           const justConnected = recentSet.has(g.host);
+          const metaParts = [
+            g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP",
+            g.host && g.host !== agentLabel ? g.host : null,
+            boardLabel,
+            g.can || "*",
+          ].filter(Boolean);
           return `
             <div class="sf-req sf-guest-row${justConnected ? " sf-guest-row--connected" : ""}" data-guest-host="${esc(g.host)}">
-              <div class="sf-req-head">
-                <b class="sf-guest-name sf-mono">${esc(agentLabel)}</b>
-                <span class="sf-ok-tag">${CHECK_SVG}active</span>
-                ${g.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${g.webhookUrl}`)}">webhook</span>` : ""}
-                <span class="sf-dim sf-small sf-guest-meta">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · ${esc(boardLabel)} · ${esc(g.can || "*")}</span>
-                <span class="sf-spacer"></span>
+              <div class="sf-guest-layout">
+                <div class="sf-guest-info">
+                  <div class="sf-guest-top">
+                    <b class="sf-guest-name sf-mono">${esc(agentLabel)}</b>
+                    <span class="sf-ok-tag">${CHECK_SVG}active</span>
+                    ${g.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${g.webhookUrl}`)}">webhook</span>` : ""}
+                  </div>
+                  <div class="sf-dim sf-small sf-mono sf-guest-meta">${esc(metaParts.join(" · "))}</div>
+                </div>
                 <div class="sf-req-actions">
                   <button type="button" class="btn" data-open-feed-board="${esc((g.allowedBoards || [])[0] || "")}">Open Board Feed</button>
                   <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
@@ -638,12 +656,22 @@ async function decideRequest(id, action) {
       const isApproved = action === "approve";
       if (head) {
         if (isApproved) {
+          const metaParts = [
+            entry.kind === "dpop" ? "machine · DPoP" : "assistant · MCP",
+            entry.host && entry.host !== entry.agent ? entry.host : null,
+            boardLabel,
+            entry.can || "*",
+          ].filter(Boolean);
+          head.className = "sf-guest-layout";
           head.innerHTML = `
-            <b class="sf-guest-name sf-mono">${esc(entry.agent)}</b>
-            <span class="sf-ok-tag sf-ok-pop">${CHECK_SVG}${entry.claimed ? "active" : "approved"}</span>
-            ${!entry.claimed ? `<span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>` : ""}
-            <span class="sf-dim sf-small sf-guest-meta">${esc(entry.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")} · ${esc(boardLabel)} · ${esc(entry.can || "*")}</span>
-            <span class="sf-spacer"></span>
+            <div class="sf-guest-info">
+              <div class="sf-guest-top">
+                <b class="sf-guest-name sf-mono">${esc(entry.agent)}</b>
+                <span class="sf-ok-tag sf-ok-pop">${CHECK_SVG}${entry.claimed ? "active" : "approved"}</span>
+                ${!entry.claimed ? `<span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>` : ""}
+              </div>
+              <div class="sf-dim sf-small sf-mono sf-guest-meta">${esc(metaParts.join(" · "))}</div>
+            </div>
             <div class="sf-req-actions">
               <button type="button" class="btn" disabled>Open Board Feed</button>
               ${entry.claimed ? `<button type="button" class="btn" disabled>Revoke</button>` : ""}
