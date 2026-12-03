@@ -1,112 +1,87 @@
-/* SVB Console: Scout Studio & Scout Chat App Frame.
-   - Sidebar, top bar, and status bar share ONE continuous tinted frame.
-   - The workspace (center pane + optional right inspector) sits inside ONE
-     inset rounded sheet (14px corners) with a single hairline edge.
-   - Paper (light) / Carbon (dark), rounded corners matching Scout Desktop.
-   - Green is reserved for live host presence (.sf-lamp[data-state="online"]). */
+/* SVB Console: bound directly to Scout's real core stylesheets loaded first in index.html:
+   - /scout-core/tokens.css     (--space-*, --radius-*, --text-*)
+   - /scout-core/appearance.css ([data-scout-theme-mode][data-scout-palette="scout"] OKLCH palette)
+   - /scout-core/frame.css      (html[data-scout-frame], --scout-sheet-radius: 14px, frame veil)
+   Synced verbatim from scout-platform/packages/web/client/ via `npm run sync:frame`. */
 
 html, body { margin: 0; height: 100%; overflow: hidden; }
 #app { height: 100%; }
 
-:root {
-  /* surfaces (Paper light) */
-  --frame-bg: #eeede8;
-  --chrome: #eeede8;
-  --sheet-bg: #fdfcf9;
-  --pane-bg: #fdfcf9;
-  --canvas-bg: #f8f7f3;
-  --surface: #ffffff;
-  --inset: #f4f2ec;
-  --hover: rgba(35, 34, 31, 0.045);
-  --active-nav: rgba(35, 34, 31, 0.075);
-  /* ink */
-  --ink: #23221f;
-  --muted: #66635c;
-  --dim: #8c887f;
-  --faint: #b8b4aa;
-  /* lines */
-  --line: #e7e4dc;
-  --line-strong: #dcd8ce;
-  --sheet-edge: #dcd8ce;
-  --edge-strong: rgba(35, 34, 31, 0.24);
-  --pressed: #f0eee7;
-  /* signal */
-  --accent: #9a6512;
-  --amber: #a86a0c;
+html[data-scout-frame] {
+  /* Resolve Scout's raw OKLCH triplets from appearance.css once on <html> */
+  --sc-bg: oklch(var(--background));
+  --sc-fg: oklch(var(--foreground));
+  --sc-card: oklch(var(--card));
+  --sc-muted: oklch(var(--muted));
+  --sc-muted-fg: oklch(var(--muted-foreground));
+  --sc-accent: oklch(var(--accent));
+  --sc-border: oklch(var(--border));
+  --hud-bg: var(--sc-bg);
+  --hud-ink: var(--sc-fg);
+  --hud-accent: var(--sc-accent);
+  --scout-line-edge: color-mix(in srgb, var(--sc-border) 62%, transparent);
+}
+
+/* Semantic aliases live on .cx (child of <html>, matching scout-platform's console.css)
+   so Scout's raw OKLCH triplet vars on <html> are never clobbered or shadowed. */
+.cx {
+  /* Surfaces derived directly from Scout's core appearance.css + frame.css */
+  --frame-bg: var(--scout-frame-ground);
+  --chrome: var(--scout-frame-ground);
+  --sheet-bg: var(--sc-card);
+  --pane-bg: var(--sc-card);
+  --canvas-bg: var(--sc-bg);
+  --surface: var(--sc-card);
+  --inset: color-mix(in srgb, var(--sc-muted) 60%, var(--sc-bg));
+  --hover: color-mix(in srgb, var(--sc-fg) 5%, transparent);
+  --active-nav: color-mix(in srgb, var(--sc-fg) 8.5%, transparent);
+  --pressed: color-mix(in srgb, var(--sc-muted) 82%, var(--sc-card));
+
+  /* Ink derived directly from Scout's core appearance.css */
+  --ink: var(--sc-fg);
+  --muted: var(--sc-muted-fg);
+  --dim: color-mix(in srgb, var(--sc-muted-fg) 76%, var(--sc-bg));
+  --faint: color-mix(in srgb, var(--sc-muted-fg) 48%, var(--sc-bg));
+
+  /* Lines derived directly from Scout's core appearance.css */
+  --line: color-mix(in srgb, var(--sc-border) 48%, transparent);
+  --line-strong: color-mix(in srgb, var(--sc-border) 78%, transparent);
+  --sheet-edge: var(--scout-line-edge);
+  --edge-strong: color-mix(in srgb, var(--sc-fg) 26%, transparent);
+
+  /* Signals */
+  --sf-accent: var(--sc-accent);
+  --amber: var(--sc-accent);
   --green: #2f8f5b;
   --red: #b4362b;
-  --shadow-soft: rgba(30, 26, 18, 0.08);
-  --scrim: rgba(238, 237, 232, 0.68);
-  /* geometry */
-  --sheet-radius: 14px;
-  --radius-lg: 12px;
-  --radius: 8px;
-  --radius-sm: 6px;
-  --radius-xs: 5px;
+  --shadow-soft: rgba(15, 23, 42, 0.08);
+  --scrim: color-mix(in srgb, var(--scout-frame-ground) 72%, transparent);
+
+  /* Geometry derived directly from Scout's core tokens.css + frame.css */
+  --sheet-radius: var(--scout-sheet-radius, 14px);
+  --radius-card: var(--radius-xl);
+  --radius: var(--radius-lg);
+  --radius-chip: var(--radius-md);
   --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --frame-bg: #0c0d10;
-    --chrome: #0c0d10;
-    --sheet-bg: #131418;
-    --pane-bg: #131418;
-    --canvas-bg: #111216;
-    --surface: #181a1f;
-    --inset: #101216;
-    --hover: rgba(255, 255, 255, 0.045);
-    --active-nav: rgba(255, 255, 255, 0.085);
-    --ink: #e8eaed;
-    --muted: #9fa4ac;
-    --dim: #767b84;
-    --faint: #4b5059;
-    --line: #21242b;
-    --line-strong: #2b303a;
-    --sheet-edge: #282c34;
-    --edge-strong: rgba(255, 255, 255, 0.22);
-    --pressed: #1e2128;
-    --accent: #e0a64a;
-    --amber: #e0a64a;
-    --green: #4cc38a;
-    --red: #ff8f66;
-    --shadow-soft: rgba(0, 0, 0, 0.45);
-    --scrim: rgba(10, 11, 14, 0.65);
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme="dark"] {
-  --frame-bg: #0c0d10;
-  --chrome: #0c0d10;
-  --sheet-bg: #131418;
-  --pane-bg: #131418;
-  --canvas-bg: #111216;
-  --surface: #181a1f;
-  --inset: #101216;
-  --hover: rgba(255, 255, 255, 0.045);
-  --active-nav: rgba(255, 255, 255, 0.085);
-  --ink: #e8eaed;
-  --muted: #9fa4ac;
-  --dim: #767b84;
-  --faint: #4b5059;
-  --line: #21242b;
-  --line-strong: #2b303a;
-  --sheet-edge: #282c34;
-  --edge-strong: rgba(255, 255, 255, 0.22);
-  --pressed: #1e2128;
-  --accent: #e0a64a;
-  --amber: #e0a64a;
+html[data-scout-theme-mode="dark"] .cx {
+  --inset: color-mix(in srgb, var(--sc-bg) 78%, var(--scout-frame-ground));
+  --hover: rgba(255, 255, 255, 0.05);
+  --active-nav: rgba(255, 255, 255, 0.09);
+  --pressed: color-mix(in srgb, var(--sc-muted) 65%, var(--sc-card));
+  --line: color-mix(in srgb, var(--sc-border) 40%, transparent);
+  --line-strong: color-mix(in srgb, var(--sc-border) 66%, transparent);
+  --sheet-edge: color-mix(in srgb, var(--sc-border) 55%, transparent);
+  --edge-strong: rgba(255, 255, 255, 0.24);
   --green: #4cc38a;
   --red: #ff8f66;
   --shadow-soft: rgba(0, 0, 0, 0.45);
-  --scrim: rgba(10, 11, 14, 0.65);
-  color-scheme: dark;
+  --scrim: rgba(9, 9, 11, 0.68);
 }
 
-body { background: var(--frame-bg); color: var(--ink); font-family: var(--font-sans); font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+body { background: var(--scout-frame-ground); color: var(--sc-fg); font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
 body :where(button, input, select) { font: inherit; }
 
 .sf, .sf *, .sf *::before, .sf *::after { box-sizing: border-box; }
@@ -137,7 +112,7 @@ html[data-sf-resizing="true"] .sf-sheet { transition: none !important; }
 .sf * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; }
 .sf :where(button, select, input) { font: inherit; color: inherit; }
 .sf h1, .sf h2, .sf h3, .sf p { margin: 0; }
-.sf :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.sf :focus-visible { outline: 1px solid var(--sf-accent); outline-offset: 1px; }
 .sf .sf-input:focus-visible { outline: none; }
 
 /* shared primitives */
@@ -412,7 +387,7 @@ html[data-sf-resizing="true"] .sf-sheet { transition: none !important; }
 /* ── cards, kpis, tables, segmented controls ──────────────────────────────── */
 .sf-kpis {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px;
-  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line); overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--line); overflow: hidden;
   box-shadow: 0 1px 2px var(--shadow-soft);
 }
 .sf-kpi {
@@ -426,7 +401,7 @@ html[data-sf-resizing="true"] .sf-sheet { transition: none !important; }
 .sf-hostgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .sf-hostcard {
   display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; min-width: 0;
-  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface);
   cursor: pointer; text-align: left; transition: border-color 100ms ease, box-shadow 120ms ease;
   box-shadow: 0 1px 2px var(--shadow-soft);
 }
@@ -451,7 +426,7 @@ html[data-sf-resizing="true"] .sf-sheet { transition: none !important; }
 
 .sf-panel {
   display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
-  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface);
   box-shadow: 0 1px 2px var(--shadow-soft);
 }
 .sf-qchs { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -485,7 +460,7 @@ html[data-sf-resizing="true"] .sf-sheet { transition: none !important; }
 .sf-invite-row .sf-input { min-width: 150px; height: 30px; }
 .sf-input-wide { flex: 1; min-width: 220px; }
 
-.sf-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 1px 2px var(--shadow-soft); }
+.sf-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: 0 1px 2px var(--shadow-soft); }
 table.sf-inv { width: 100%; border-collapse: collapse; text-align: left; font-size: 12.5px; }
 table.sf-inv :is(th, td) { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.sf-inv thead th { color: var(--dim); font-size: 11.5px; font-weight: 500; white-space: nowrap; background: var(--inset); }
@@ -573,7 +548,7 @@ table.sf-inv :is(th, td)[data-active="true"] { background: color-mix(in srgb, va
   padding: 72px 20px 20px; background: var(--scrim); backdrop-filter: blur(2px);
 }
 .sf-palette {
-  width: min(540px, 100%); border-radius: var(--radius-lg); background: var(--pane-bg);
+  width: min(540px, 100%); border-radius: var(--radius-card); background: var(--pane-bg);
   border: 1px solid var(--line-strong); box-shadow: 0 24px 64px var(--shadow-soft); overflow: hidden;
 }
 .sf-palette-in { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 44px; border-bottom: 1px solid var(--line); color: var(--dim); }
@@ -679,7 +654,7 @@ table.sf-inv .sf-num-col { text-align: right; }
 .sf-list li:hover { background: var(--hover); }
 
 /* flush stacks: consecutive cards share hairlines inside one rounded container */
-.sf-stack { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; box-shadow: 0 1px 2px var(--shadow-soft); }
+.sf-stack { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); overflow: hidden; box-shadow: 0 1px 2px var(--shadow-soft); }
 .sf-stack > .sf-cmdcard { border: 0; border-radius: 0; background: transparent; }
 .sf-stack > .sf-cmdcard + .sf-cmdcard { border-top: 1px solid var(--line); }
 .sf-banner { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
@@ -691,7 +666,7 @@ table.sf-inv .sf-num-col { text-align: right; }
 .sf-feed {
   display: grid; grid-template-columns: 196px minmax(0, 1fr);
   height: clamp(440px, calc(100vh - 214px), 900px);
-  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); overflow: hidden;
   box-shadow: 0 1px 3px var(--shadow-soft);
 }
 .sf-feed-chans {

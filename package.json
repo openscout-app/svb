@@ -33,7 +33,9 @@
     "dev": "node scripts/dev-server.mjs",
     "start": "node scripts/dev-server.mjs",
     "sync:host": "node scripts/scout-host-sync.mjs",
-    "test": "node --test test/*.test.mjs"
+    "sync:frame": "node scripts/sync-scout-frame.mjs",
+    "sync:frame:check": "node scripts/sync-scout-frame.mjs --check",
+    "test": "node scripts/sync-scout-frame.mjs --check && node --test test/*.test.mjs"
   },
   "dependencies": {
     "@vercel/board": "^0.52.0"

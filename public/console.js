@@ -60,13 +60,27 @@ function readHashPage() {
   return raw in PAGE_META ? raw : "overview";
 }
 
+const colorSchemeMedia = typeof window !== "undefined" && window.matchMedia
+  ? window.matchMedia("(prefers-color-scheme: dark)")
+  : null;
+
 function applyTheme(pref) {
-  if (pref === "dark" || pref === "light") document.documentElement.dataset.theme = pref;
-  else delete document.documentElement.dataset.theme;
+  const root = document.documentElement;
+  if (pref === "dark" || pref === "light") root.dataset.theme = pref;
+  else delete root.dataset.theme;
+  const resolved = pref === "dark" || pref === "light"
+    ? pref
+    : (colorSchemeMedia?.matches ? "dark" : "light");
+  root.setAttribute("data-scout-frame", "");
+  root.setAttribute("data-scout-palette", "scout");
+  root.setAttribute("data-scout-theme-mode", resolved);
 }
 
 const initialTheme = (() => { try { return localStorage.getItem("scout-vc:theme") || "auto"; } catch { return "auto"; } })();
 applyTheme(initialTheme);
+colorSchemeMedia?.addEventListener?.("change", () => {
+  if (state.theme === "auto") applyTheme("auto");
+});
 
 const NAV_DEFAULT = 224;
 const NAV_MIN = 176;
