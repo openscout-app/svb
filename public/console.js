@@ -99,6 +99,10 @@ function readWidth(key, fallback, min, max) {
   return fallback;
 }
 
+const IS_EMBED = (() => {
+  try { return new URLSearchParams(location.search).get("embed") === "1"; } catch { return false; }
+})();
+
 const state = {
   loading: true,
   authRequired: false,
@@ -253,10 +257,14 @@ async function loadBoards() {
     state.demoMode = Boolean(data.demoMode);
     if (state.demoMode && !state.demoIntroChecked) {
       state.demoIntroChecked = true;
-      try {
-        state.demoIntroOpen = sessionStorage.getItem("scout-vc:demo-intro-seen") !== "1";
-      } catch {
-        state.demoIntroOpen = true;
+      if (IS_EMBED) {
+        state.demoIntroOpen = false;
+      } else {
+        try {
+          state.demoIntroOpen = sessionStorage.getItem("scout-vc:demo-intro-seen") !== "1";
+        } catch {
+          state.demoIntroOpen = true;
+        }
       }
     }
     state.team = data.team;
@@ -2223,9 +2231,11 @@ function render() {
         </button>
 
         <div class="sf-top-right">
-          ${state.demoMode
+          ${state.demoMode && !IS_EMBED
             ? `<a class="btn btn-primary" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" title="Ephemeral in-memory @vercel/board sandbox; outbound hooks are simulated" style="text-decoration:none;height:26px;padding:0 10px;font-size:11.5px;">Deploy ↗</a>`
-            : `<span class="sf-envpill" title="Board backend">${esc(modeSub)} · ${esc(teamLabel)}</span>`}
+            : state.demoMode && IS_EMBED
+              ? ""
+              : `<span class="sf-envpill" title="Board backend">${esc(modeSub)} · ${esc(teamLabel)}</span>`}
           <button class="btn btn--ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="sf-iconbtn" id="btn-toggle-insp" type="button" aria-pressed="${inspectorOpen}" title="Toggle inspector">${iconSvg("inspector")}</button>
         </div>
