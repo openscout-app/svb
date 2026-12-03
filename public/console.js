@@ -247,6 +247,7 @@ async function loadBoards() {
     state.authRequired = false;
     state.authError = null;
     state.mode = data.mode;
+    state.demoMode = Boolean(data.demoMode);
     state.team = data.team;
     state.boards = data.boards || [];
     state.error = null;
@@ -2093,7 +2094,15 @@ function render() {
   const meta = PAGE_META[state.page] || PAGE_META.overview;
   const inspectorOpen = Boolean(state.sheetMessage || (state.sheetHook && renderHookInspector()));
   const teamLabel = state.team || "local";
-  const modeSub = state.mode === "vercel" ? "Vercel API" : state.mode === "url" ? "Board URL" : state.mode === "setup" ? "Needs Vercel CLI" : "Local board";
+  const modeSub = state.demoMode
+    ? "Sandbox demo"
+    : state.mode === "vercel"
+      ? "Vercel API"
+      : state.mode === "url"
+        ? "Board URL"
+        : state.mode === "setup"
+          ? "Needs Vercel CLI"
+          : "Local board";
   const utc = new Date().toISOString().slice(11, 19);
   const pendingCount = pendingRequests().length;
 
@@ -2132,7 +2141,8 @@ function render() {
         </button>
 
         <div class="sf-top-right">
-          <span class="sf-envpill" title="Board backend">${esc(modeSub)} · ${esc(teamLabel)}</span>
+          <span class="sf-envpill" title="${state.demoMode ? "Ephemeral in-memory @vercel/board sandbox; outbound hooks are simulated" : "Board backend"}">${esc(modeSub)} · ${esc(teamLabel)}</span>
+          ${state.demoMode ? `<a class="btn btn-primary" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" style="text-decoration:none;height:28px;padding:0 10px;font-size:12px;">Deploy your own ↗</a>` : ""}
           <button class="btn btn--ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="sf-iconbtn" id="btn-toggle-insp" type="button" aria-pressed="${inspectorOpen}" title="Toggle inspector">${iconSvg("inspector")}</button>
         </div>
