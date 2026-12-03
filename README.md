@@ -8,7 +8,7 @@
 
 # SVB (Scout Vercel Board)
 
-A self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https://github.com/openscout-app/scout), built directly on `@vercel/board`'s native `scout/control` channel. See the overview and interactive preview at [scout-vercel-board.vercel.app](https://scout-vercel-board.vercel.app).
+A self-hosted, Vercel-deployable fleet control console for [OpenScout CLI](https://github.com/openscout-app/scout), built directly on `@vercel/board`'s native `scout/control` channel. See the overview and interactive preview at [scout-svb.vercel.app](https://scout-svb.vercel.app).
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopenscout-app%2Fsvb&project-name=scout-board-console&repository-name=svb)
 
