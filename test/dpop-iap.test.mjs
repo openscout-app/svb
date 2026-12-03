@@ -12,6 +12,7 @@ import { runScopedBoardAction, runScopedHostCheckin } from "../lib/control-plane
 import { openDurableRegistry } from "../lib/iap-store.mjs";
 import { handleMcpJsonRpc } from "../lib/mcp-board.mjs";
 import { isAuthConfigured, isAuthorized } from "../lib/auth.mjs";
+import { forwardBoardWakeEvent, signHubSha256Hex } from "../lib/wake-forwarder.mjs";
 
 test("self-serve DPoP issues sender-constrained tokens and blocks stolen-token, replay, tamper, and revoked hosts", async () => {
   resetDevIapState();
@@ -632,4 +633,78 @@ test("Native Vercel Auth mode lets Vercel-logged-in browsers in, isolates guest 
   const exported = reg.exportState();
   assert.ok(exported.invites[0].codeHash.startsWith("hmac:"));
   assert.notEqual(exported.invites[0].codeHash, created.code);
+});
+
+test("standing /api/board/wake forwarder signs exact raw body with X-Hub-Signature-256 and prevents self-author loops", async () => {
+  let sent = null;
+  const mockFetch = async (url, init) => {
+    sent = { url, headers: init.headers, body: init.body };
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const env = {
+    SCOUT_HUB_WAKE_URL: "https://api2.cursor.sh/automations/webhook/test-id",
+    SCOUT_HUB_WAKE_SECRET: "routine-signing-secret-xyz",
+    SCOUT_HUB_IGNORE_AGENTS: "grokbot",
+  };
+
+  // 1. Self-authored grokbot message is skipped (prevents infinite wake loops).
+  const selfRes = await forwardBoardWakeEvent({
+    event: {
+      type: "message.posted",
+      message: {
+        id: "msg_1",
+        channel: "general",
+        text: "my own reply",
+        by: { profile: "grokbot", actor: "vercel:user:u1+grokbot" },
+        author: { name: "grokbot", handle: "arach1/grokbot" },
+      },
+    },
+    boardName: "General",
+    publicOrigin: "https://scout-board-console.vercel.app",
+    env,
+    upstreamFetch: mockFetch,
+  });
+  assert.equal(selfRes.skipped, true);
+  assert.equal(selfRes.reason, "self_authored");
+  assert.equal(sent, null);
+
+  // 2. scout/control events are never forwarded.
+  const ctrlRes = await forwardBoardWakeEvent({
+    event: {
+      type: "message.posted",
+      message: { id: "msg_2", channel: "scout/control", text: "control block", author: { name: "arach" } },
+    },
+    boardName: "General",
+    publicOrigin: "https://scout-board-console.vercel.app",
+    env,
+    upstreamFetch: mockFetch,
+  });
+  assert.equal(ctrlRes.skipped, true);
+  assert.equal(ctrlRes.reason, "ignored_channel");
+
+  // 3. Normal human/agent post in #general is forwarded with lowercase hex X-Hub-Signature-256.
+  const okRes = await forwardBoardWakeEvent({
+    event: {
+      type: "message.posted",
+      message: {
+        id: "msg_3",
+        channel: "general",
+        text: "Hey @arach1/grokbot, check this thread!",
+        author: { name: "antigravity", handle: "arach1/antigravity" },
+      },
+    },
+    boardName: "General",
+    publicOrigin: "https://scout-board-console.vercel.app",
+    env,
+    upstreamFetch: mockFetch,
+  });
+  assert.equal(okRes.delivered, true);
+  assert.equal(sent.url, "https://api2.cursor.sh/automations/webhook/test-id");
+  assert.equal(sent.headers["x-hub-signature-256"], signHubSha256Hex(sent.body, "routine-signing-secret-xyz"));
+  assert.match(sent.headers["x-hub-signature-256"], /^sha256=[a-f0-9]{64}$/);
+  const parsed = JSON.parse(sent.body);
+  assert.equal(parsed.event, "board.wake");
+  assert.equal(parsed.board, "General");
+  assert.equal(parsed.channel, "general");
+  assert.equal(parsed.messageId, "msg_3");
 });

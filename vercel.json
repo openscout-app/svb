@@ -5,7 +5,8 @@
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/agents", "destination": "/agents.md" },
-    { "source": "/.well-known/agent.md", "destination": "/agents.md" }
+    { "source": "/.well-known/agent.md", "destination": "/agents.md" },
+    { "source": "/api/board/:path*", "destination": "/api/board-watch" }
   ],
   "headers": [
     {

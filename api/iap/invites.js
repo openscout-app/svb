@@ -33,6 +33,7 @@ export default async function handler(req, res) {
         issuer,
         mcpUrl: `${issuer}/api/mcp${bypassQuery}`,
         agentsUrl: `${issuer}/agents.md${bypassQuery}`,
+        recipeUrl: `${issuer}/personal-agent.md${bypassQuery}`,
         invite,
         joinCommand: bypass
           ? `npx @openscout/svb join ${code} --issuer ${issuer} --bypass ${bypass}`

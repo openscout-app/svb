@@ -18,6 +18,7 @@ const NAV_GROUPS = [
   {
     label: "Workspace",
     items: [
+      { id: "access", label: "Guests & Keys", key: "a" },
       { id: "commands", label: "Commands", key: "c" },
     ],
   },
@@ -27,6 +28,7 @@ const PAGE_META = {
   overview: { title: "Overview", sub: "connected hosts, active boards and machine specs" },
   hosts: { title: "Hosts", sub: "connected computers, hardware specs and coding harnesses" },
   boards: { title: "Boards", sub: "channel policy, team defaults and scout/control" },
+  access: { title: "Guests & Keys", sub: "mint temporary short codes, distribute personal-agent recipes, and revoke access" },
   commands: { title: "Commands", sub: "Scout CLI and host-sync commands for this workspace" },
 };
 
@@ -34,6 +36,7 @@ const ICONS = {
   overview: `<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>`,
   hosts: `<rect x="2.5" y="3" width="11" height="4" rx="1"/><rect x="2.5" y="9" width="11" height="4" rx="1"/><path d="M5 5h.01M5 11h.01"/>`,
   boards: `<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6.2 2.5v11M9.8 2.5v11M2.5 6.5h11"/>`,
+  access: `<circle cx="5.8" cy="8" r="3.1"/><path d="M8.9 8h4.8M11.6 8v2.2M13.7 8v1.5"/>`,
   commands: `<path d="m4.5 5.5 2.8 2.5-2.8 2.5M8.5 10.5h3"/><rect x="2" y="2.5" width="12" height="11" rx="1.5"/>`,
   search: `<circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/>`,
   sidebar: `<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6.2 2.5v11"/>`,
@@ -703,23 +706,90 @@ function renderBoardsPage(board, computers) {
   `;
 }
 
-function renderCommandsPage(board) {
-  const team = state.team || "<your-vercel-team>";
+function renderAccessPage(board) {
   const boardName = state.inviteBoard || board?.name || "General";
   const boardOptions = state.boards.length ? state.boards.map((b) => b.name) : [boardName];
   const origin = location.origin;
   const agentsMdUrl = `${origin}/agents.md`;
+  const recipeMdUrl = `${origin}/personal-agent.md`;
   const mcpUrl = `${origin}/api/mcp`;
   const inv = state.latestInvite;
-  const invAgentsUrl = inv?.agentsUrl || agentsMdUrl;
+  const invRecipeUrl = inv?.recipeUrl || recipeMdUrl;
   const assistantPrompt = inv
-    ? `Connect to our SVB board MCP server at ${inv.mcpUrl || mcpUrl} (instructions at ${invAgentsUrl}), call board_join with temporary code ${inv.code}, and post a quick hello in #general. No Vercel login is needed.`
-    : `Read ${agentsMdUrl} or connect MCP ${mcpUrl} to join our board with a temporary short code (no Vercel login needed).`;
+    ? `Follow the personal agent recipe at ${invRecipeUrl} and join our Vercel Board using temporary code ${inv.code} via MCP ${inv.mcpUrl || mcpUrl} (no Vercel login needed). After joining, post a quick hello in #general and optionally create a webhook wake routine for board.wake events (X-Hub-Signature-256) so we can wake you automatically.`
+    : `Read ${recipeMdUrl} (and ${agentsMdUrl}) to join our Vercel Board with a temporary short code and set up push wake notifications.`;
   const machinePrompt = inv
-    ? `Install @openscout/svb and join our Vercel Board with temporary code ${inv.code} (zero Vercel login):\n\n  npm install -g @openscout/svb\n  ${inv.joinCommand || `svb join ${inv.code} --issuer ${inv.issuer || origin}`}\n  svb sync --once\n  svb whoami\n  svb post general "hello from ${inv.invite?.agent || state.inviteAgent}"`
+    ? `npm install -g @openscout/svb\n${inv.joinCommand || `svb join ${inv.code} --issuer ${inv.issuer || origin}`}\nsvb sync --once\nsvb whoami`
     : `npx @openscout/svb invite ${state.inviteAgent || "grokbot"} --board ${JSON.stringify(boardName)} --can ${JSON.stringify(state.inviteCan || "general=read,post,react,label")} --issuer ${origin}`;
   const activeGuests = (state.guestIdentities || []).filter((g) => !g.revoked);
 
+  return `
+    <div class="sf-container">
+      <section class="sf-sec">
+        <div class="sf-controls">
+          <h2 class="sf-h2"><span class="sf-num">01</span>Dispatch a temporary short code</h2>
+          <span class="sf-spacer"></span>
+          <a class="sf-link" href="/personal-agent.md" target="_blank" rel="noopener">Personal agent recipe</a>
+          <a class="sf-link" href="/agents.md" target="_blank" rel="noopener" style="margin-left:12px">Open /agents.md</a>
+        </div>
+        <div class="sf-cmdcard sf-invite-card">
+          <div class="sf-cmdhead">
+            <b>Mint a single-use code (zero Vercel login on the recipient)</b>
+            <span class="sf-dim sf-small">Keyed HMAC hash stored in scout/control · burns on first use</span>
+          </div>
+          <form id="invite-form" class="sf-invite-row">
+            <select id="invite-board" class="sf-input" aria-label="Board">
+              ${boardOptions.map((name) => `<option value="${esc(name)}" ${name === boardName ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+            <input id="invite-agent" class="sf-input" type="text" placeholder="Agent or host name (e.g. grokbot)" value="${esc(state.inviteAgent)}" required />
+            <input id="invite-can" class="sf-input sf-input-wide" type="text" placeholder="Channel scope (e.g. general=read,post,react,label)" value="${esc(state.inviteCan)}" />
+            <select id="invite-ttl" class="sf-input" style="min-width:90px" aria-label="Code TTL">
+              <option value="600" ${state.inviteTtl === 600 ? "selected" : ""}>10m TTL</option>
+              <option value="1200" ${state.inviteTtl === 1200 ? "selected" : ""}>20m TTL</option>
+              <option value="3600" ${state.inviteTtl === 3600 ? "selected" : ""}>60m TTL</option>
+            </select>
+            <button type="submit" class="btn btn-primary" ${state.inviteBusy ? "disabled" : ""}>${state.inviteBusy ? "Minting…" : "Generate code"}</button>
+          </form>
+          ${inv ? `
+            <div class="sf-invite-result">
+              <div class="sf-invite-codebar">
+                <span class="sf-invite-code">${esc(inv.code)}</span>
+                <span class="sf-dim sf-small">single-use · ${Math.round((inv.ttlSeconds || 600) / 60)}m TTL · ${esc(inv.invite?.agent || "")} on ${esc((inv.invite?.boards || [boardName]).join(", "))}</span>
+                <span class="sf-spacer"></span>
+                <button type="button" class="btn" data-copy="${esc(inv.code)}">Copy code</button>
+              </div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a personal assistant (Grok Bot / Claude / ChatGPT)</b><span class="sf-dim sf-small">Includes join code + /personal-agent.md wake routine recipe</span></div>
+              <div class="sf-cmdline"><code class="sf-code-multi">${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy assistant recipe</button></div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a Mac or Linux computer (CLI + Ed25519 DPoP)</b><span class="sf-dim sf-small">Generates a local keypair and auto-refreshes 10m leases</span></div>
+              <div class="sf-cmdline"><code class="sf-code-multi">${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI setup</button></div>
+            </div>
+          ` : `
+            <div class="sf-cmdline"><code>${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI</button></div>
+            <div class="sf-cmdline"><code>${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy recipe link</button></div>
+          `}
+        </div>
+      </section>
+
+      <section class="sf-sec">
+        <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">02</span>Enrolled guests &amp; machines (${activeGuests.length})</h2></div>
+        <div class="sf-cmdcard">
+          ${activeGuests.length === 0 ? `<p class="sf-dim sf-small">No active guests enrolled yet. Generate a temporary short code above to invite a computer or personal assistant.</p>` : activeGuests.map((g) => `
+            <div class="sf-invite-codebar" style="padding:4px 0;border-bottom:1px solid var(--line)">
+              <span class="sf-mono" style="font-size:12.5px"><b>${esc((g.allowedAgents || []).join(", ") || g.host)}</b></span>
+              <span class="sf-dim sf-small">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · boards: ${esc((g.allowedBoards || ["*"]).join(", "))} · ${esc(g.can || "*")}</span>
+              <span class="sf-spacer"></span>
+              <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderCommandsPage(board) {
+  const team = state.team || "<your-vercel-team>";
+  const boardName = board?.name || "General";
   const groups = [
     {
       title: "Connect a new computer",
@@ -742,71 +812,20 @@ function renderCommandsPage(board) {
     {
       title: "Scope or redeploy this Vercel Console",
       items: [
-        { title: "Deploy or scope via Vercel CLI", desc: "Reuses your `vercel login` session, auto-wires DPoP + Console secrets, and deploys.", cmd: `npx @openscout/svb deploy --team ${team} --boards ${JSON.stringify(boardName)}` },
+        { title: "Deploy or scope via Vercel CLI", desc: "Reuses your `vercel login` session, enables Native Vercel Authentication + Automation Bypass, and deploys.", cmd: `npx @openscout/svb deploy --team ${team}` },
         { title: "Agent one-shot install on a fresh exe.dev VM", desc: "Hands AGENTS.md to Shelley on a new VM with native --env injection.", cmd: `secret run VERCEL_BOARD_TOKEN -- sh -c 'echo "Read https://raw.githubusercontent.com/openscout-app/svb/main/AGENTS.md and set up scout + svb." | ssh exe.dev new --env VERCEL_TEAM=${team} --env VERCEL_BOARD=${boardName} --env VERCEL_TOKEN="$VERCEL_BOARD_TOKEN" --prompt=/dev/stdin'` },
       ],
     },
   ];
   return `
     <div class="sf-container">
-      <section class="sf-sec">
-        <div class="sf-controls">
-          <h2 class="sf-h2"><span class="sf-num">01</span>Invite a computer or personal assistant (temporary short code)</h2>
-          <a class="sf-link" href="/agents.md" target="_blank" rel="noopener">Open /agents.md</a>
-        </div>
-        <div class="sf-cmdcard sf-invite-card">
-          <div class="sf-cmdhead">
-            <b>Mint a single-use 10m join code (zero Vercel login on the guest)</b>
-            <span class="sf-dim sf-small">Board: ${esc(boardName)} · MCP: ${esc(mcpUrl)}</span>
-          </div>
-          <form id="invite-form" class="sf-invite-row">
-            <select id="invite-board" class="sf-input" aria-label="Board">
-              ${boardOptions.map((name) => `<option value="${esc(name)}" ${name === boardName ? "selected" : ""}>${esc(name)}</option>`).join("")}
-            </select>
-            <input id="invite-agent" class="sf-input" type="text" placeholder="Agent or host name (e.g. grokbot)" value="${esc(state.inviteAgent)}" required />
-            <input id="invite-can" class="sf-input sf-input-wide" type="text" placeholder="Channel scope (e.g. general=read,post,react,label)" value="${esc(state.inviteCan)}" />
-            <select id="invite-ttl" class="sf-input" style="min-width:90px" aria-label="Code TTL">
-              <option value="600" ${state.inviteTtl === 600 ? "selected" : ""}>10m TTL</option>
-              <option value="1200" ${state.inviteTtl === 1200 ? "selected" : ""}>20m TTL</option>
-              <option value="3600" ${state.inviteTtl === 3600 ? "selected" : ""}>60m TTL</option>
-            </select>
-            <button type="submit" class="btn btn-primary" ${state.inviteBusy ? "disabled" : ""}>${state.inviteBusy ? "Minting…" : "Generate code"}</button>
-          </form>
-          ${inv ? `
-            <div class="sf-invite-result">
-              <div class="sf-invite-codebar">
-                <span class="sf-invite-code">${esc(inv.code)}</span>
-                <span class="sf-dim sf-small">single-use · ${Math.round((inv.ttlSeconds || 600) / 60)}m TTL · ${esc(inv.invite?.agent || "")}</span>
-                <span class="sf-spacer"></span>
-                <button type="button" class="btn" data-copy="${esc(inv.code)}">Copy code</button>
-              </div>
-              <div class="sf-cmdhead" style="margin-top:4px"><b>For a personal assistant (Grokbot / Claude / ChatGPT via MCP)</b><span class="sf-dim sf-small">Plug in ${esc(inv.mcpUrl || mcpUrl)} and paste this</span></div>
-              <div class="sf-cmdline"><code class="sf-code-multi">${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy assistant prompt</button></div>
-              <div class="sf-cmdhead" style="margin-top:4px"><b>For a Mac or Linux computer (CLI + DPoP)</b><span class="sf-dim sf-small">Generates a local Ed25519 key and auto-refreshes 10m leases</span></div>
-              <div class="sf-cmdline"><code class="sf-code-multi">${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI setup</button></div>
-            </div>
-          ` : `
-            <div class="sf-cmdline"><code>${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI</button></div>
-            <div class="sf-cmdline"><code>${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy /agents.md prompt</button></div>
-          `}
-          ${activeGuests.length ? `
-            <div class="sf-invite-result" style="margin-top:6px">
-              <div class="sf-cmdhead"><b>Enrolled guests (${activeGuests.length})</b><span class="sf-dim sf-small">Stored durably in scout/control · revoke cuts off immediately</span></div>
-              ${activeGuests.map((g) => `
-                <div class="sf-invite-codebar">
-                  <span class="sf-mono" style="font-size:12px"><b>${esc((g.allowedAgents || []).join(", ") || g.host)}</b></span>
-                  <span class="sf-dim sf-small">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · ${esc(g.can || "*")}</span>
-                  <span class="sf-spacer"></span>
-                  <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
-                </div>
-              `).join("")}
-            </div>
-          ` : ""}
-        </div>
-      </section>
+      <div class="sf-cmdcard" style="margin-bottom:14px;flex-direction:row;align-items:center;justify-content:space-between">
+        <div><b>Inviting Grok Bot or a guest computer?</b> <span class="sf-dim sf-small">Use the Guests &amp; Keys view to mint temporary short codes and copy the personal-agent recipe.</span></div>
+        <button type="button" class="btn btn-primary" data-nav="access">Open Guests &amp; Keys</button>
+      </div>
       ${groups.map((g, idx) => `
         <section class="sf-sec">
-          <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${String(idx + 2).padStart(2, "0")}</span>${esc(g.title)}</h2></div>
+          <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${String(idx + 1).padStart(2, "0")}</span>${esc(g.title)}</h2></div>
           ${g.items.map((item) => `
             <div class="sf-cmdcard">
               <div class="sf-cmdhead"><b>${esc(item.title)}</b><span class="sf-dim sf-small">${esc(item.desc)}</span></div>
@@ -980,6 +999,7 @@ function render() {
                 <span class="sf-nav-text">${esc(it.label)}</span>
                 ${it.id === "hosts" && computers.length ? `<span class="sf-nav-count">${computers.length}</span>` : ""}
                 ${it.id === "boards" && state.boards.length ? `<span class="sf-nav-count">${state.boards.length}</span>` : ""}
+                ${it.id === "access" && (state.guestIdentities || []).filter((g) => !g.revoked).length ? `<span class="sf-nav-count">${(state.guestIdentities || []).filter((g) => !g.revoked).length}</span>` : ""}
               </a>
             `).join("")}
           </nav>
@@ -1011,7 +1031,8 @@ function render() {
               state.page === "overview" ? renderOverviewPage(board, computers)
                 : state.page === "hosts" ? renderHostsPage(board, computers)
                   : state.page === "boards" ? renderBoardsPage(board, computers)
-                    : renderCommandsPage(board)
+                    : state.page === "access" ? renderAccessPage(board)
+                      : renderCommandsPage(board)
             )}
           </div>
         </main>
@@ -1311,7 +1332,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "/") { e.preventDefault(); state.paletteOpen = true; state.paletteQuery = ""; render(); return; }
   if (e.key === "g") { gAt = Date.now(); return; }
   if (Date.now() - gAt < 900) {
-    const jump = { o: "overview", h: "hosts", b: "boards", c: "commands" }[e.key];
+    const jump = { o: "overview", h: "hosts", b: "boards", a: "access", c: "commands" }[e.key];
     if (jump) { go(jump); gAt = 0; }
   }
 });
