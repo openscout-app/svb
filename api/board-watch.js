@@ -6,6 +6,7 @@
  * automatically whenever a matching message arrives.
  */
 import { board } from "@vercel/board";
+import { listDeclaredHooks } from "../lib/control-plane.mjs";
 import { resolveRequestOrigin } from "../lib/dpop.mjs";
 import { forwardBoardWakeEvent } from "../lib/wake-forwarder.mjs";
 
@@ -29,10 +30,12 @@ function getWatcherHandle(origin) {
       "scout-hub-wake": {
         tail: channelTail,
         run: async ({ event }) => {
+          const declared = await listDeclaredHooks({ boardId: firstBoard }).catch(() => ({ hooks: [] }));
           await forwardBoardWakeEvent({
             event,
             boardName: firstBoard,
             publicOrigin: origin,
+            hooks: declared.hooks.length ? declared.hooks : null,
           });
         },
       },

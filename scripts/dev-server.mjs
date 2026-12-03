@@ -26,6 +26,7 @@ import iapJoinHandler from "../api/iap/join.js";
 import iapBoardHandler from "../api/iap/board.js";
 import iapRequestsHandler from "../api/iap/requests.js";
 import messagesHandler from "../api/messages.js";
+import hooksHandler from "../api/hooks.js";
 import mcpHandler from "../api/mcp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -63,6 +64,7 @@ const API_ROUTES = new Map([
   ["/api/iap/board", iapBoardHandler],
   ["/api/iap/requests", iapRequestsHandler],
   ["/api/messages", messagesHandler],
+  ["/api/hooks", hooksHandler],
   ["/api/mcp", mcpHandler],
 ]);
 

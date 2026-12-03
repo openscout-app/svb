@@ -97,6 +97,7 @@ const state = {
   page: readHashPage(),
   tab: "feed",
   sheetMessage: null, // { boardId, messageId }
+  sheetHook: null, // { boardId, hookId, contract }
   navFolded: (() => { try { return localStorage.getItem("scout-vc:folded") === "1"; } catch { return false; } })(),
   navWidth: readWidth("scout-vc:nav-w", NAV_DEFAULT, NAV_MIN, NAV_MAX),
   inspWidth: readWidth("scout-vc:insp-w", INSP_DEFAULT, INSP_MIN, INSP_MAX),
@@ -124,6 +125,16 @@ const state = {
   feedReplyTo: null, // { key, id, author, text }
   feedSending: false,
   feedScrollBottom: false,
+  hooksByBoard: {},
+  hooksLoading: {},
+  hooksErrors: {},
+  hookForm: null,
+  hookFormFocus: false,
+  hookBusy: null,
+  hookTesting: {},
+  hookTestResult: {},
+  hookConfirmDelete: null,
+  hookFlash: null,
 };
 
 function esc(value) {
@@ -210,6 +221,10 @@ async function loadGuestIdentities() {
 
 async function loadBoards() {
   const feedBoard = activeBoard();
+  if (feedBoard && state.page === "boards" && (hookData(feedBoard.id) || state.hooksErrors[feedBoard.id])) {
+    state.hooksErrors[feedBoard.id] = null;
+    void loadHooks(feedBoard.id, { silent: true });
+  }
   if (feedBoard && state.page === "boards" && state.tab === "feed") {
     void loadFeed(feedBoard.id, feedChannelFor(feedBoard), { silent: true });
   }
@@ -701,6 +716,619 @@ async function decideRequest(id, action) {
   }
 }
 
+/* ── Declared outbound hooks (scout-hooks@1 in scout/control) ───────────── */
+const HOOK_EVENTS = [
+  ["board.wake", "A message is posted to a watched channel"],
+  ["board.join_request", "A bot or machine requests Device Flow access"],
+];
+const HOOK_SIGNINGS = [
+  ["x-hub-signature-256", "X-Hub-Signature-256"],
+  ["bearer", "Bearer token"],
+  ["none", "None"],
+];
+const DEFAULT_SECRET_REF = "SCOUT_HUB_WAKE_SECRET";
+const SECRET_REF_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+function hookData(boardId) {
+  return state.hooksByBoard[boardId] || null;
+}
+
+function hookContract(data, id) {
+  const all = data?.contracts || {};
+  if (!id) return null;
+  if (all[id]) return all[id];
+  return Object.values(all).find((c) => c?.contract === id) || all[String(id).replace(/@\d+$/, "")] || null;
+}
+
+function hookContractIds(data, hook) {
+  const ids = (hook?.events || []).map((ev) => hookContract(data, ev)?.contract || `${ev}@1`);
+  if (hook?.payloadContract && !ids.includes(hook.payloadContract)) ids.unshift(hook.payloadContract);
+  ids.push(hookContract(data, "board.wake.verify")?.contract || "board.wake.verify@1");
+  return [...new Set(ids)];
+}
+
+function splitHeader(h) {
+  if (typeof h === "string") {
+    const i = h.indexOf(":");
+    return i > 0 ? [h.slice(0, i).trim(), h.slice(i + 1).trim()] : [h, ""];
+  }
+  return [h?.name || h?.key || h?.header || "", h?.value ?? h?.example ?? h?.description ?? ""];
+}
+
+function contractHeaders(contract, hook) {
+  if (Array.isArray(contract?.headers) && contract.headers.length) return contract.headers.map(splitHeader);
+  const signing = hook?.signing || "x-hub-signature-256";
+  const rows = [["Content-Type", contract?.contentType || "application/json"], ["User-Agent", "svb-board-hook/0.3"]];
+  if (signing === "x-hub-signature-256") {
+    rows.push(["X-Hub-Signature-256", splitHeader(contract?.signatureHeader || "X: sha256=<hex hmac-sha256(rawBody, secret)>")[1]]);
+  } else if (signing === "bearer") {
+    rows.push(["Authorization", "Bearer <secret>"]);
+  }
+  return rows;
+}
+
+function hookSigningLabel(signing) {
+  return (HOOK_SIGNINGS.find(([v]) => v === signing) || [null, signing || "none"])[1];
+}
+
+function hookHost(url) {
+  try { return new URL(url).host; } catch { return url; }
+}
+
+function normUrl(url) {
+  try { return new URL(String(url).trim()).toString(); } catch { return String(url || "").trim(); }
+}
+
+function applyHooksData(boardId, data) {
+  const prev = hookData(boardId);
+  state.hooksByBoard[boardId] = {
+    board: data.board || prev?.board || null,
+    hooks: Array.isArray(data.hooks) ? data.hooks : [],
+    availableSecretRefs: Array.isArray(data.availableSecretRefs) ? data.availableSecretRefs : prev?.availableSecretRefs || [],
+    contracts: data.contracts || prev?.contracts || {},
+  };
+  state.hooksErrors[boardId] = null;
+}
+
+async function loadHooks(boardId, { silent = false } = {}) {
+  if (!boardId) return;
+  state.hooksLoading[boardId] = true;
+  if (!silent) render();
+  try {
+    const before = JSON.stringify(hookData(boardId)?.hooks ?? null);
+    const data = await apiGet(`/api/hooks?board=${encodeURIComponent(boardId)}`);
+    applyHooksData(boardId, data);
+    state.hooksLoading[boardId] = false;
+    if (!silent || before !== JSON.stringify(data.hooks || [])) render();
+  } catch (err) {
+    state.hooksLoading[boardId] = false;
+    if (err?.status === 401) state.authRequired = true;
+    state.hooksErrors[boardId] = err?.message || "Could not load hooks.";
+    render();
+  }
+}
+
+function ensureHooksLoaded(board) {
+  if (!board || state.page !== "boards") return;
+  if (hookData(board.id) || state.hooksLoading[board.id] || state.hooksErrors[board.id]) return;
+  void loadHooks(board.id, { silent: true });
+}
+
+function blankHookForm(board, data) {
+  const refs = data?.availableSecretRefs || [];
+  return {
+    boardId: board.id,
+    editId: null,
+    name: "",
+    events: ["board.wake"],
+    channels: "*",
+    targetUrl: "",
+    signing: "x-hub-signature-256",
+    secretRef: refs.includes(DEFAULT_SECRET_REF) ? DEFAULT_SECRET_REF : refs[0] || DEFAULT_SECRET_REF,
+    ignoreAgents: "",
+  };
+}
+
+function formFromHook(board, hook) {
+  return {
+    boardId: board.id,
+    editId: hook.id,
+    name: hook.name || "",
+    events: [...(hook.events || [])],
+    channels: (hook.channels || ["*"]).join(", "),
+    targetUrl: hook.targetUrl || "",
+    signing: hook.signing || "x-hub-signature-256",
+    secretRef: hook.secretRef || "",
+    ignoreAgents: (hook.ignoreAgents || []).join(", "),
+  };
+}
+
+function hookSuggestions(board, data) {
+  if (!data) return [];
+  const declared = new Set((data.hooks || []).map((h) => normUrl(h.targetUrl)));
+  const names = [board.name, board.id].map((s) => String(s || "").toLowerCase());
+  const seen = new Set();
+  return (state.guestIdentities || []).filter((g) => {
+    if (g.revoked || !g.webhookUrl) return false;
+    const url = normUrl(g.webhookUrl);
+    if (declared.has(url) || seen.has(url)) return false;
+    if (state.hookForm && normUrl(state.hookForm.targetUrl) === url) return false;
+    const allowed = (g.allowedBoards || []).map((s) => String(s).toLowerCase());
+    if (allowed.length && !allowed.includes("*") && !allowed.some((b) => names.includes(b))) return false;
+    seen.add(url);
+    return true;
+  }).slice(0, 3);
+}
+
+function guestLabel(g) {
+  return (g.allowedAgents || [])[0] || g.host || "guest";
+}
+
+function hookSecretLine(hook) {
+  if (hook.signing === "none") {
+    return `<div class="sf-hook-secret" data-state="warn">Unsigned · listeners cannot verify the sender</div>`;
+  }
+  if (!hook.secretRef) {
+    return `<div class="sf-hook-secret" data-state="warn">No secret env var · deliveries go out unsigned</div>`;
+  }
+  return hook.secretConfigured
+    ? `<div class="sf-hook-secret" data-state="ok">${CHECK_SVG}<span class="sf-inline-code">${esc(hook.secretRef)}</span><span>configured in env</span></div>`
+    : `<div class="sf-hook-secret" data-state="warn"><span class="sf-inline-code">${esc(hook.secretRef)}</span><span>missing in env</span></div>`;
+}
+
+function hookDeliveryLine(hook) {
+  if (state.hookTesting[hook.id]) {
+    return `<div class="sf-hook-deliv" data-state="sending"><span class="sf-spin" aria-hidden="true"></span>Sending test ping…</div>`;
+  }
+  const t = state.hookTestResult[hook.id] || hook.lastTest;
+  if (!t) return `<div class="sf-hook-deliv sf-dim">No deliveries yet · send a test ping</div>`;
+  const delivered = t.delivered ?? t.ok;
+  const when = t.at ? `<span class="sf-dim">${esc(ago(t.at))}</span>` : "";
+  if (delivered) {
+    return `<div class="sf-hook-deliv" data-state="ok">${CHECK_SVG}<span class="sf-mono">${esc(t.status)} OK · ${esc(t.latencyMs)}ms · ${t.signed ? "signed" : "unsigned"}</span>${when}</div>`;
+  }
+  const head = t.status ? `${t.status} · ` : "";
+  return `<div class="sf-hook-deliv" data-state="fail"><span class="sf-mono sf-wrap">${esc(head + (t.error || "Not delivered"))}</span>${when}</div>`;
+}
+
+function renderHookCard(board, data, hook) {
+  const readOnly = hook.source !== "board";
+  const on = hook.enabled !== false;
+  const sel = state.sheetHook?.boardId === board.id && state.sheetHook?.hookId === hook.id;
+  const testing = Boolean(state.hookTesting[hook.id]);
+  const busy = state.hookBusy === `hook:${hook.id}`;
+  const confirmDel = state.hookConfirmDelete === hook.id;
+  const channels = hook.channels?.length ? hook.channels : ["*"];
+  const ignore = hook.ignoreAgents || [];
+  const openContract = sel ? state.sheetHook.contract || hook.payloadContract : null;
+  return `
+    <article class="sf-hook" data-hook-id="${esc(hook.id)}" data-enabled="${on}" data-sel="${sel}">
+      <header class="sf-hook-head">
+        <button type="button" class="sf-hook-name" data-inspect-hook="${esc(hook.id)}" title="Inspect declaration">${esc(hook.name)}</button>
+        <span class="sf-hook-status" data-on="${on}">${on ? `<span class="sf-lamp" data-state="online"></span>Active` : "Disabled"}</span>
+        <span class="sf-tag" title="${readOnly ? "Declared by SCOUT_HUB_WAKE_URL in Vercel env. Edit it there." : "Declared in scout-hooks@1 on this board"}">${readOnly ? "env · read-only" : "board"}</span>
+        <span class="sf-spacer"></span>
+        <div class="sf-hook-actions">
+          <button type="button" class="btn" data-hook-test="${esc(hook.id)}" ${testing ? "disabled" : ""}>${testing ? `<span class="sf-spin" aria-hidden="true"></span>Pinging…` : "Test ping"}</button>
+          ${readOnly ? "" : `
+            <button type="button" class="btn" data-hook-toggle="${esc(hook.id)}" data-next-enabled="${!on}" ${busy ? "disabled" : ""}>${busy ? "Saving…" : on ? "Disable" : "Enable"}</button>
+            <button type="button" class="btn" data-hook-edit="${esc(hook.id)}" aria-pressed="${state.hookForm?.editId === hook.id}">Edit</button>
+            <button type="button" class="btn${confirmDel ? " sf-btn-danger" : ""}" data-hook-delete="${esc(hook.id)}" ${busy ? "disabled" : ""}>${confirmDel ? "Confirm delete" : "Delete"}</button>
+          `}
+        </div>
+      </header>
+      <dl class="sf-hook-facts">
+        <div class="sf-hook-fact">
+          <dt><span class="sf-num">01</span>Events &amp; scope</dt>
+          <dd>
+            <div class="sf-tags">${(hook.events || []).map((ev) => `<span class="sf-hook-event">${esc(ev)}</span>`).join("")}</div>
+            <div class="sf-mono sf-dim sf-small sf-wrap">channels: ${esc(channels.map((c) => (c === "*" ? "* (all)" : `#${c}`)).join(", "))}${ignore.length ? ` · ignore: ${esc(ignore.join(", "))}` : ""}</div>
+          </dd>
+        </div>
+        <div class="sf-hook-fact">
+          <dt><span class="sf-num">02</span>Listener destination</dt>
+          <dd>
+            <div class="sf-hook-url">
+              <code class="sf-mono" title="${esc(hook.targetUrl)}">${esc(hook.targetUrl)}</code>
+              <button type="button" class="btn" data-copy="${esc(hook.targetUrl)}">Copy URL</button>
+            </div>
+            <div class="sf-mono sf-dim sf-small">POST · application/json</div>
+          </dd>
+        </div>
+        <div class="sf-hook-fact">
+          <dt><span class="sf-num">03</span>Payload contract</dt>
+          <dd>
+            <div class="sf-tags">
+              ${hookContractIds(data, hook).map((id) => `
+                <button type="button" class="sf-contract" data-hook-contract="${esc(id)}" data-hook-for="${esc(hook.id)}" aria-pressed="${openContract === id}" title="${id.startsWith("board.wake.verify") ? "Sent by Test ping" : "Open schema, headers and example"}">${esc(id)}</button>
+              `).join("")}
+            </div>
+            <div class="sf-dim sf-small">Open a contract for its headers and example body.</div>
+          </dd>
+        </div>
+        <div class="sf-hook-fact">
+          <dt><span class="sf-num">04</span>Signing &amp; delivery</dt>
+          <dd>
+            <div class="sf-mono sf-small">${esc(hookSigningLabel(hook.signing))}</div>
+            ${hookSecretLine(hook)}
+            ${hookDeliveryLine(hook)}
+          </dd>
+        </div>
+      </dl>
+    </article>
+  `;
+}
+
+function renderHookForm(board, data) {
+  const f = state.hookForm;
+  const refs = data?.availableSecretRefs?.length ? data.availableSecretRefs : [DEFAULT_SECRET_REF];
+  const editing = Boolean(f.editId);
+  const busy = state.hookBusy === "save";
+  const contract = f.events[0] === "board.join_request" ? "board.join_request@1" : "board.wake@1";
+  return `
+    <form id="hook-form" class="sf-panel sf-hookform" novalidate>
+      <div class="sf-controls">
+        <h3 class="sf-h2">${editing ? "Edit outbound hook" : "Declare outbound hook"}</h3>
+        <span class="sf-mono sf-dim sf-small">${editing ? esc(f.editId) : `on ${esc(board.name)}`}</span>
+      </div>
+      <div class="sf-hookform-grid">
+        <label class="sf-field">
+          <span class="sf-field-label">Name</span>
+          <input id="hook-name" class="sf-input" type="text" data-hook-field="name" value="${esc(f.name)}" placeholder="Scout Hub wake dispatcher" maxlength="80" autocomplete="off" />
+        </label>
+        <label class="sf-field">
+          <span class="sf-field-label">Listener URL</span>
+          <input id="hook-url" class="sf-input" type="text" inputmode="url" data-hook-field="targetUrl" value="${esc(f.targetUrl)}" placeholder="https://listener.example.com/board-events" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="sf-field">
+          <span class="sf-field-label">Events</span>
+          <div class="sf-qchs" role="group" aria-label="Events">
+            ${HOOK_EVENTS.map(([ev, hint]) => {
+              const onEv = f.events.includes(ev);
+              return `<button type="button" class="sf-qch" aria-pressed="${onEv}" data-hook-event="${esc(ev)}" title="${esc(hint)}">${onEv ? CHECK_SVG : ""}<span class="sf-qch-name">${esc(ev)}</span></button>`;
+            }).join("")}
+          </div>
+        </div>
+        <label class="sf-field">
+          <span class="sf-field-label">Channels</span>
+          <input id="hook-channels" class="sf-input" type="text" data-hook-field="channels" value="${esc(f.channels)}" placeholder="* or general, ops" autocomplete="off" />
+        </label>
+        <label class="sf-field">
+          <span class="sf-field-label">Signing</span>
+          <select id="hook-signing" class="sf-input sf-select" data-hook-field="signing">
+            ${HOOK_SIGNINGS.map(([v, l]) => `<option value="${v}" ${f.signing === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+        <label class="sf-field">
+          <span class="sf-field-label">Secret env var</span>
+          <input id="hook-secret" class="sf-input" type="text" list="hook-secret-refs" data-hook-field="secretRef" value="${esc(f.secretRef)}" placeholder="${DEFAULT_SECRET_REF}" autocomplete="off" spellcheck="false" ${f.signing === "none" ? "disabled" : ""} />
+          <datalist id="hook-secret-refs">${refs.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
+        </label>
+        <label class="sf-field sf-field--wide">
+          <span class="sf-field-label">Ignore authors <span class="sf-dim">optional · skips their posts to prevent wake loops</span></span>
+          <input id="hook-ignore" class="sf-input" type="text" data-hook-field="ignoreAgents" value="${esc(f.ignoreAgents)}" placeholder="agent-id, another-agent" autocomplete="off" />
+        </label>
+      </div>
+      <p class="sf-dim sf-small">Env var name only. Raw secrets stay in Vercel env and are never written to scout/control.</p>
+      <div class="sf-hookform-actions">
+        <button type="submit" class="btn btn-primary" ${busy ? "disabled" : ""}>${busy ? "Saving…" : editing ? "Save changes" : "Declare hook"}</button>
+        <button type="button" class="btn btn--ghost" data-hook-cancel>${editing ? "Cancel edit" : "Cancel"}</button>
+        <span class="sf-spacer"></span>
+        <span class="sf-mono sf-dim sf-small">payload: ${contract}</span>
+      </div>
+    </form>
+  `;
+}
+
+function renderHooks(board) {
+  const data = hookData(board.id);
+  const loading = Boolean(state.hooksLoading[board.id]);
+  const err = state.hooksErrors[board.id];
+  const hooks = data?.hooks || [];
+  const active = hooks.filter((h) => h.enabled !== false).length;
+  const suggestions = hookSuggestions(board, data);
+  const formOpen = state.hookForm?.boardId === board.id;
+  return `
+    <div class="sf-hooks">
+      <div class="sf-controls">
+        <h3 class="sf-h2">Outbound hooks</h3>
+        <span class="sf-mono sf-dim sf-small">scout-hooks@1 · ${active}/${hooks.length} active</span>
+        <span class="sf-spacer"></span>
+        <button type="button" class="btn btn--ghost" data-hooks-refresh ${loading ? "disabled" : ""}>${loading ? "Loading…" : "Refresh"}</button>
+        ${formOpen && !state.hookForm.editId ? "" : `<button type="button" class="btn" data-hook-new>+ Declare hook</button>`}
+      </div>
+      <p class="sf-dim sf-small sf-hooks-lede">Each hook declares a listener: which event it hears, which payload contract it receives, where it is delivered, and how it is signed. Declarations live in scout/control. Secrets stay in Vercel env.</p>
+      ${err ? `<div class="sf-banner sf-panel sf-hook-err"><span class="sf-err sf-small">${esc(err)}</span><button type="button" class="btn" data-hooks-refresh>Retry</button></div>` : ""}
+      ${suggestions.map((g) => `
+        <div class="sf-hook-suggest">
+          <span class="sf-small">Enrolled guest <b class="sf-mono">${esc(guestLabel(g))}</b> has a webhook URL <span class="sf-mono sf-dim">${esc(hookHost(g.webhookUrl))}</span></span>
+          <span class="sf-spacer"></span>
+          <button type="button" class="btn" data-hook-suggest="${esc(g.host)}">Declare as outbound hook</button>
+        </div>
+      `).join("")}
+      ${!data && !err ? `<div class="sf-panel sf-dim sf-small">Loading hooks…</div>` : ""}
+      ${data && hooks.length ? `<div class="sf-stack sf-hooklist">${hooks.map((h) => renderHookCard(board, data, h)).join("")}</div>` : ""}
+      ${data && !hooks.length && !formOpen ? `
+        <div class="sf-panel sf-hook-empty">
+          <b class="sf-small">No outbound hooks on ${esc(board.name)} yet.</b>
+          <span class="sf-dim sf-small">Declare a listener so the sender knows exactly which event, payload and URL to expect.</span>
+          <div><button type="button" class="btn btn-primary" data-hook-new>+ Declare hook</button></div>
+        </div>
+      ` : ""}
+      ${formOpen ? renderHookForm(board, data) : ""}
+    </div>
+  `;
+}
+
+function renderHookInspector() {
+  const sh = state.sheetHook;
+  const board = state.boards.find((b) => b.id === sh.boardId);
+  const data = hookData(sh.boardId);
+  if (!board || !data) return "";
+  const hook = sh.hookId ? data.hooks.find((h) => h.id === sh.hookId) : null;
+  if (sh.hookId && !hook) return "";
+  const contractId = sh.contract || hook?.payloadContract || "board.wake@1";
+  const contract = hookContract(data, contractId);
+  const ids = hook ? hookContractIds(data, hook) : Object.values(data.contracts || {}).map((c) => c.contract);
+  const example = contract?.example ? JSON.stringify(contract.example, null, 2) : "";
+  const declaration = hook ? (({ secretConfigured, source, ...rest }) => rest)(hook) : null;
+  return `
+    <div class="sf-inspector-in">
+      <div class="sf-insp-head">
+        <span class="sf-eyebrow">${hook ? "Outbound hook" : "Payload contract"} · ${esc(board.name)}</span>
+        <span class="sf-spacer"></span>
+        <button class="sf-iconbtn" id="btn-close-sheet" type="button" aria-label="Close inspector">${iconSvg("close")}</button>
+      </div>
+      <div class="sf-insp-title">
+        ${hook && hook.enabled !== false ? `<span class="sf-lamp" data-state="online"></span>` : ""}
+        <h3>${esc(hook ? hook.name : contractId)}</h3>
+      </div>
+      ${hook ? `<p class="sf-dim sf-small" style="margin-top:-8px">${esc((hook.events || []).join(" + "))} → <span class="sf-mono">${esc(hookHost(hook.targetUrl))}</span></p>` : ""}
+      ${hook ? `
+        <div class="sf-sgroup">
+          <span class="sf-eyebrow">Declaration</span>
+          <div class="sf-skv"><span class="sf-dim">Events</span><span class="sf-mono sf-wrap">${esc((hook.events || []).join(", "))}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Channels</span><span class="sf-mono sf-wrap">${esc((hook.channels || ["*"]).join(", "))}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Listener</span><span class="sf-mono sf-small sf-wrap">${esc(hook.targetUrl)}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Signing</span><span class="sf-mono">${esc(hookSigningLabel(hook.signing))}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Secret ref</span><span class="sf-mono sf-wrap">${hook.secretRef ? `${esc(hook.secretRef)} · ${hook.secretConfigured ? "configured" : "missing in env"}` : "none"}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Ignore</span><span class="sf-mono sf-wrap">${esc((hook.ignoreAgents || []).join(", ") || "none")}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Source</span><span class="sf-mono">${hook.source === "board" ? "scout-hooks@1 (board)" : "Vercel env (read-only)"}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Updated</span><span>${esc(ago(hook.updatedAt))}</span></div>
+        </div>
+      ` : ""}
+      <div class="sf-sgroup">
+        <span class="sf-eyebrow">Payload contract</span>
+        <div class="sf-tags">
+          ${ids.map((id) => `<button type="button" class="sf-contract" data-insp-contract="${esc(id)}" aria-pressed="${id === contractId}">${esc(id)}</button>`).join("")}
+        </div>
+        ${contract ? `
+          <p class="sf-small">${esc(contract.description || "")}</p>
+          <div class="sf-skv"><span class="sf-dim">Event</span><span class="sf-mono">${esc(contract.event || "")}</span></div>
+          <div class="sf-skv"><span class="sf-dim">Request</span><span class="sf-mono sf-wrap">${esc(contract.method || "POST")} ${esc(hook ? hook.targetUrl : "<listener url>")}</span></div>
+        ` : `<p class="sf-dim sf-small">This server does not publish ${esc(contractId)}.</p>`}
+      </div>
+      <div class="sf-sgroup">
+        <span class="sf-eyebrow">HTTP headers</span>
+        <div class="sf-hdrs">
+          ${contractHeaders(contract, hook).map(([k, v]) => `<div class="sf-hdr"><span class="sf-mono">${esc(k)}</span><span class="sf-mono sf-dim sf-wrap">${esc(v)}</span></div>`).join("")}
+        </div>
+      </div>
+      ${example ? `
+        <div class="sf-sgroup">
+          <div class="sf-controls"><span class="sf-eyebrow">Example body</span><span class="sf-spacer"></span><button type="button" class="btn btn--ghost" data-copy="${esc(example)}">Copy JSON</button></div>
+          <pre class="sf-pre">${esc(example)}</pre>
+        </div>
+      ` : ""}
+      ${declaration ? `
+        <div class="sf-sgroup">
+          <span class="sf-eyebrow">Declaration JSON · scout-hooks@1</span>
+          <pre class="sf-pre">${esc(JSON.stringify(declaration, null, 2))}</pre>
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+async function postHooks(board, body) {
+  const data = await apiPost("/api/hooks", { boardId: board.id, ...body });
+  applyHooksData(board.id, data);
+  return data;
+}
+
+async function testHook(board, id) {
+  state.hookTesting[id] = true;
+  render();
+  let t;
+  try {
+    const data = await postHooks(board, { action: "test", id });
+    t = { ...(data.test || {}), at: new Date().toISOString() };
+  } catch (err) {
+    t = { delivered: false, status: 0, latencyMs: 0, signed: false, error: err?.message || "Test ping failed", at: new Date().toISOString() };
+  }
+  state.hookTestResult[id] = t;
+  state.hookTesting[id] = false;
+  showToast(t.delivered ? `Test ping delivered · ${t.status} · ${t.latencyMs}ms` : `Test ping failed: ${t.error || `HTTP ${t.status}`}`);
+}
+
+async function toggleHook(board, id, enabled) {
+  state.hookBusy = `hook:${id}`;
+  state.hookConfirmDelete = null;
+  render();
+  try {
+    await postHooks(board, { action: "toggle", id, enabled });
+    state.hookBusy = null;
+    showToast(enabled ? "Hook enabled." : "Hook disabled.");
+  } catch (err) {
+    state.hookBusy = null;
+    showToast(err?.message || "Could not update hook.");
+  }
+}
+
+async function deleteHook(board, id) {
+  const name = hookData(board.id)?.hooks.find((h) => h.id === id)?.name || id;
+  state.hookBusy = `hook:${id}`;
+  state.hookConfirmDelete = null;
+  render();
+  try {
+    await postHooks(board, { action: "delete", id });
+    if (state.sheetHook?.hookId === id) state.sheetHook = null;
+    if (state.hookForm?.editId === id) state.hookForm = null;
+    delete state.hookTestResult[id];
+    state.hookBusy = null;
+    showToast(`Deleted ${name}.`);
+  } catch (err) {
+    state.hookBusy = null;
+    showToast(err?.message || "Could not delete hook.");
+  }
+}
+
+async function saveHook(board) {
+  const f = state.hookForm;
+  if (!f) return;
+  const list = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const name = f.name.trim();
+  const targetUrl = f.targetUrl.trim();
+  const secretRef = f.signing === "none" ? "" : f.secretRef.trim();
+  if (!name) { showToast("Give the hook a name."); return; }
+  if (!f.events.length) { showToast("Pick at least one event."); return; }
+  if (!/^https:\/\/\S+$/i.test(targetUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)([:/]\S*)?$/i.test(targetUrl)) {
+    showToast("Listener URL must start with https://");
+    return;
+  }
+  if (secretRef && !SECRET_REF_RE.test(secretRef)) {
+    showToast("Secret env var must be a name like SCOUT_HUB_WAKE_SECRET, never the secret itself.");
+    return;
+  }
+  const hook = {
+    name,
+    events: f.events,
+    channels: list(f.channels).length ? list(f.channels) : ["*"],
+    targetUrl,
+    signing: f.signing,
+    secretRef,
+    ignoreAgents: list(f.ignoreAgents),
+  };
+  if (f.editId) hook.id = f.editId;
+  else hook.enabled = true;
+  state.hookBusy = "save";
+  render();
+  try {
+    const data = await postHooks(board, { action: "upsert", hook });
+    state.hookForm = null;
+    state.hookBusy = null;
+    const saved = data.hook || data.hooks?.find((h) => h.name === name && normUrl(h.targetUrl) === normUrl(targetUrl));
+    if (saved) state.hookFlash = saved.id;
+    showToast(f.editId ? `Updated ${name}.` : `Declared ${name}.`);
+  } catch (err) {
+    state.hookBusy = null;
+    showToast(err?.message || "Could not save hook.");
+  }
+}
+
+function openHookInspector(boardId, hookId, contract = null) {
+  state.sheetMessage = null;
+  state.sheetHook = { boardId, hookId, contract };
+  render();
+}
+
+function wireHooks(board) {
+  for (const el of document.querySelectorAll("[data-insp-contract]")) {
+    el.addEventListener("click", () => {
+      if (!state.sheetHook) return;
+      state.sheetHook = { ...state.sheetHook, contract: el.getAttribute("data-insp-contract") };
+      render();
+    });
+  }
+  if (!board || state.page !== "boards" || state.tab !== "hooks") return;
+  const data = hookData(board.id);
+  const findHook = (id) => data?.hooks?.find((h) => h.id === id);
+
+  for (const el of document.querySelectorAll("[data-hooks-refresh]")) {
+    el.addEventListener("click", () => { state.hooksErrors[board.id] = null; void loadHooks(board.id); });
+  }
+  for (const el of document.querySelectorAll("[data-hook-new]")) {
+    el.addEventListener("click", () => {
+      state.hookForm = blankHookForm(board, data);
+      state.hookFormFocus = true;
+      render();
+    });
+  }
+  for (const el of document.querySelectorAll("[data-hook-suggest]")) {
+    el.addEventListener("click", () => {
+      const g = (state.guestIdentities || []).find((x) => x.host === el.getAttribute("data-hook-suggest"));
+      if (!g) return;
+      const label = guestLabel(g);
+      state.hookForm = {
+        ...blankHookForm(board, data),
+        name: `${label} wake webhook`,
+        targetUrl: g.webhookUrl,
+        ignoreAgents: label,
+      };
+      state.hookFormFocus = true;
+      render();
+    });
+  }
+  for (const el of document.querySelectorAll("[data-hook-test]")) {
+    el.addEventListener("click", () => void testHook(board, el.getAttribute("data-hook-test")));
+  }
+  for (const el of document.querySelectorAll("[data-hook-toggle]")) {
+    el.addEventListener("click", () => void toggleHook(board, el.getAttribute("data-hook-toggle"), el.getAttribute("data-next-enabled") === "true"));
+  }
+  for (const el of document.querySelectorAll("[data-hook-edit]")) {
+    el.addEventListener("click", () => {
+      const hook = findHook(el.getAttribute("data-hook-edit"));
+      if (!hook) return;
+      state.hookForm = formFromHook(board, hook);
+      state.hookFormFocus = true;
+      render();
+    });
+  }
+  for (const el of document.querySelectorAll("[data-hook-delete]")) {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-hook-delete");
+      if (state.hookConfirmDelete === id) { void deleteHook(board, id); return; }
+      state.hookConfirmDelete = id;
+      render();
+      setTimeout(() => { if (state.hookConfirmDelete === id) { state.hookConfirmDelete = null; render(); } }, 4000);
+    });
+  }
+  for (const el of document.querySelectorAll("[data-hook-contract]")) {
+    el.addEventListener("click", () => openHookInspector(board.id, el.getAttribute("data-hook-for"), el.getAttribute("data-hook-contract")));
+  }
+  for (const el of document.querySelectorAll("[data-inspect-hook]")) {
+    el.addEventListener("click", () => openHookInspector(board.id, el.getAttribute("data-inspect-hook")));
+  }
+  for (const el of document.querySelectorAll(".sf-hook[data-hook-id]")) {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("button, a, input, select, code, .sf-hook-url")) return;
+      if (window.getSelection()?.toString()) return;
+      openHookInspector(board.id, el.getAttribute("data-hook-id"));
+    });
+  }
+
+  const form = document.getElementById("hook-form");
+  if (!form || !state.hookForm) return;
+  for (const el of form.querySelectorAll("[data-hook-field]")) {
+    const field = el.getAttribute("data-hook-field");
+    el.addEventListener("input", () => { state.hookForm[field] = el.value; });
+    if (el.tagName === "SELECT") {
+      el.addEventListener("change", () => { state.hookForm[field] = el.value; render(); });
+    }
+  }
+  for (const el of form.querySelectorAll("[data-hook-event]")) {
+    el.addEventListener("click", () => {
+      const ev = el.getAttribute("data-hook-event");
+      const set = new Set(state.hookForm.events);
+      if (set.has(ev)) set.delete(ev); else set.add(ev);
+      state.hookForm.events = HOOK_EVENTS.map(([e]) => e).filter((e) => set.has(e));
+      render();
+    });
+  }
+  form.querySelector("[data-hook-cancel]")?.addEventListener("click", () => { state.hookForm = null; render(); });
+  form.addEventListener("submit", (e) => { e.preventDefault(); void saveHook(board); });
+}
+
 function activeBoard() {
   return state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0] ?? null;
 }
@@ -990,7 +1618,7 @@ function renderHostsPage(board, computers) {
 function renderBoardsPage(board, computers) {
   return `
     <div class="sf-container">
-      ${state.boards.length > 1 && state.tab !== "feed" ? `
+      ${state.boards.length > 1 && state.tab !== "feed" && state.tab !== "hooks" ? `
         <section class="sf-sec">
           <div class="sf-controls">
             <h2 class="sf-h2">Computers &amp; boards</h2>
@@ -1054,6 +1682,7 @@ function renderBoardsPage(board, computers) {
               <button type="button" aria-pressed="${state.tab === "feed"}" data-tab="feed">Feed</button>
               <button type="button" aria-pressed="${state.tab === "channels"}" data-tab="channels">Channels <span class="sf-segn">${board.channels.length}</span></button>
               <button type="button" aria-pressed="${state.tab === "defaults"}" data-tab="defaults">Team defaults <span class="sf-segn">${board.teamDefaults.recommended.length}</span></button>
+              <button type="button" aria-pressed="${state.tab === "hooks"}" data-tab="hooks">Hooks${hookData(board.id) ? ` <span class="sf-segn" title="${hookData(board.id).hooks.filter((h) => h.enabled !== false).length} active">${hookData(board.id).hooks.length}</span>` : ""}</button>
               <button type="button" aria-pressed="${state.tab === "control"}" data-tab="control">scout/control <span class="sf-segn">${board.controlMessages.length}</span></button>
             </div>
           </div>
@@ -1068,7 +1697,7 @@ function renderBoardsPage(board, computers) {
             <span class="sf-dim">${board.schemas.length} schemas registered</span>
           </div>
 
-          ${state.tab === "feed" ? renderFeed(board) : `
+          ${state.tab === "feed" ? renderFeed(board) : state.tab === "hooks" ? renderHooks(board) : `
           <div class="sf-bgrid">
             <div class="sf-bmain">
               ${state.tab === "channels" ? `
@@ -1329,6 +1958,7 @@ function renderCommandsPage(board) {
 }
 
 function renderInspector() {
+  if (state.sheetHook) return renderHookInspector();
   if (!state.sheetMessage) return "";
   const board = state.boards.find((b) => b.id === state.sheetMessage.boardId);
   const msg = board?.controlMessages.find((m) => m.id === state.sheetMessage.messageId);
@@ -1447,7 +2077,7 @@ function render() {
   const board = activeBoard();
   const computers = allComputers();
   const meta = PAGE_META[state.page] || PAGE_META.overview;
-  const inspectorOpen = Boolean(state.sheetMessage);
+  const inspectorOpen = Boolean(state.sheetMessage || (state.sheetHook && renderHookInspector()));
   const teamLabel = state.team || "local";
   const modeSub = state.mode === "vercel" ? "Vercel API" : state.mode === "url" ? "Board URL" : state.mode === "setup" ? "Needs Vercel CLI" : "Local board";
   const utc = new Date().toISOString().slice(11, 19);
@@ -1464,6 +2094,9 @@ function render() {
   const refocusComposer = active?.id === "feed-input";
   const selStart = refocusComposer ? active.selectionStart : 0;
   const selEnd = refocusComposer ? active.selectionEnd : 0;
+  const refocusHookField = active?.id?.startsWith("hook-") ? active.id : null;
+  let hookSel = null;
+  try { if (refocusHookField) hookSel = [active.selectionStart, active.selectionEnd]; } catch {}
 
   root.innerHTML = `
     <div class="sf" data-folded="${state.navFolded}" style="--sf-nav-w:${state.navWidth}px">
@@ -1578,6 +2211,33 @@ function render() {
       state.feedScrollToMsg = null;
     }
   }
+  if (state.hookFormFocus) {
+    state.hookFormFocus = false;
+    const formEl = document.getElementById("hook-form");
+    formEl?.scrollIntoView({ block: "nearest" });
+    const nameEl = document.getElementById("hook-name");
+    if (nameEl) { nameEl.focus({ preventScroll: true }); nameEl.setSelectionRange(nameEl.value.length, nameEl.value.length); }
+  } else if (refocusHookField) {
+    const el = document.getElementById(refocusHookField);
+    if (el && !el.disabled) {
+      el.focus({ preventScroll: true });
+      try { if (hookSel && hookSel[0] != null) el.setSelectionRange(hookSel[0], hookSel[1]); } catch {}
+    }
+  }
+  const segEl = root.querySelector(".sf-boardbar .sf-seg");
+  if (segEl && segEl.scrollWidth > segEl.clientWidth) {
+    const on = segEl.querySelector('button[aria-pressed="true"]');
+    if (on) {
+      const a = segEl.getBoundingClientRect();
+      const r = on.getBoundingClientRect();
+      if (r.left < a.left || r.right > a.right) segEl.scrollLeft += r.left - a.left - (a.width - r.width) / 2;
+    }
+  }
+  if (state.hookFlash) {
+    const card = root.querySelector(`.sf-hook[data-hook-id="${CSS.escape(state.hookFlash)}"]`);
+    if (card) { card.scrollIntoView({ block: "nearest" }); card.classList.add("is-flash"); }
+    state.hookFlash = null;
+  }
   const composer = document.getElementById("feed-input");
   if (composer) {
     const grow = () => { composer.style.height = "auto"; composer.style.height = `${Math.min(composer.scrollHeight, 160)}px`; };
@@ -1603,13 +2263,16 @@ function render() {
   }
   ensureFeedLoaded(board);
   wireFeedAndRequests(board);
+  ensureHooksLoaded(board);
+  wireHooks(board);
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => void loadBoards());
-  document.getElementById("btn-close-sheet")?.addEventListener("click", () => { state.sheetMessage = null; render(); });
+  document.getElementById("btn-close-sheet")?.addEventListener("click", () => { state.sheetMessage = null; state.sheetHook = null; render(); });
   document.getElementById("btn-toggle-insp")?.addEventListener("click", () => {
-    if (state.sheetMessage) {
-      state.sheetMessage = null;
+    if (state.sheetMessage || state.sheetHook) {
+      state.sheetMessage = null; state.sheetHook = null;
     } else if (board?.controlMessages[0]) {
+      state.sheetHook = null;
       state.sheetMessage = { boardId: board.id, messageId: board.controlMessages[0].id };
     }
     render();
@@ -1707,7 +2370,7 @@ function render() {
         inspResizer.removeEventListener("pointerup", onUp);
         inspResizer.removeEventListener("pointercancel", onUp);
         if (shouldClose) {
-          state.sheetMessage = null;
+          state.sheetMessage = null; state.sheetHook = null;
           render();
           return;
         }
@@ -1742,6 +2405,7 @@ function render() {
       else if (act.startsWith("board:")) { state.selectedBoardId = act.slice(6); go("boards"); }
       else if (act.startsWith("inspect:")) {
         const [, bId, mId] = act.split(":");
+        state.sheetHook = null;
         state.sheetMessage = { boardId: bId, messageId: mId };
         render();
       }
@@ -1752,7 +2416,7 @@ function render() {
     el.addEventListener("click", (e) => { e.preventDefault(); go(el.getAttribute("data-nav")); });
   }
   for (const el of document.querySelectorAll("[data-pick-board]")) {
-    el.addEventListener("click", () => { state.selectedBoardId = el.getAttribute("data-pick-board"); state.sheetMessage = null; render(); });
+    el.addEventListener("click", () => { state.selectedBoardId = el.getAttribute("data-pick-board"); state.sheetMessage = null; state.sheetHook = null; render(); });
   }
   for (const el of document.querySelectorAll("[data-tab]")) {
     el.addEventListener("click", () => { state.tab = el.getAttribute("data-tab"); render(); });
@@ -1760,6 +2424,7 @@ function render() {
   for (const el of document.querySelectorAll("[data-inspect-msg]")) {
     el.addEventListener("click", (e) => {
       if (e.target.closest("button[data-power]")) return;
+      state.sheetHook = null;
       state.sheetMessage = {
         boardId: el.getAttribute("data-inspect-board"),
         messageId: el.getAttribute("data-inspect-msg"),
@@ -1996,7 +2661,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") {
     if (state.paletteOpen) { state.paletteOpen = false; render(); return; }
-    if (state.sheetMessage) { state.sheetMessage = null; render(); return; }
+    if (state.sheetMessage || state.sheetHook) { state.sheetMessage = null; state.sheetHook = null; render(); return; }
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "/") { e.preventDefault(); state.paletteOpen = true; state.paletteQuery = ""; render(); return; }

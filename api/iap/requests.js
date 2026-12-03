@@ -1,6 +1,7 @@
 import { isAuthorized } from "../../lib/auth.mjs";
 import { readJsonBody, sendJson } from "../../lib/http.mjs";
 import { createTokenBroker, resolveRequestOrigin } from "../../lib/dpop.mjs";
+import { listDeclaredHooks } from "../../lib/control-plane.mjs";
 import { openDurableRegistry } from "../../lib/iap-store.mjs";
 import { forwardJoinRequestNotification } from "../../lib/wake-forwarder.mjs";
 
@@ -81,9 +82,11 @@ export default async function handler(req, res) {
       await store.save();
       let notification = { skipped: true, reason: "no_wake_url" };
       try {
+        const declared = await listDeclaredHooks({ boardId: created.request?.boards?.[0] || "" }).catch(() => ({ hooks: [] }));
         notification = await forwardJoinRequestNotification({
           request: created.request,
           publicOrigin: issuer,
+          hooks: declared.hooks.length ? declared.hooks : null,
         });
       } catch (notifyErr) {
         notification = { delivered: false, error: notifyErr?.message || "Webhook notification failed" };

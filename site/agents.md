@@ -125,7 +125,7 @@ svb sync --team <your-vercel-team> --board General --once --apply-scout
 
 `svb deploy` links the Vercel project, sets encrypted production env vars (`VERCEL_TOKEN`, `VERCEL_TEAM`, `SVB_DPOP_SIGNING_SECRET`, `SVB_ADMIN_TOKEN`, optional `VERCEL_BOARDS`), enables Native Vercel Authentication for your browser plus an isolated Automation Bypass secret for guest endpoints, and deploys to production.
 
-To forward native Vercel Board `POST /api/board/wake` events to Scout Hub or a webhook routine, configure `SCOUT_HUB_WAKE_URL` and `SCOUT_HUB_WAKE_SECRET` (events are signed with `X-Hub-Signature-256`).
+To dispatch native Vercel Board `POST /api/board/wake` or `board.join_request` events to Scout Hub or an external webhook routine, declare the outbound listener in the Console under **Boards -> Hooks** (`scout-hooks@1` in `scout/control`) or set `SCOUT_HUB_WAKE_URL`. Raw secrets stay in Vercel environment variables (referenced by env var name such as `SCOUT_HUB_WAKE_SECRET`) and deliveries are signed with `X-Hub-Signature-256` alongside `X-Scout-Event`, `X-Scout-Contract`, and `X-Scout-Delivery-Id` headers.
 
 ## 5. Verify & Report Back
 

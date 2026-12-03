@@ -9,16 +9,19 @@ import {
   signDpopProof,
 } from "../lib/dpop.mjs";
 import {
+  deleteDeclaredHook,
   listBoardMessages,
+  listDeclaredHooks,
   postBoardMessage,
   resetLocalPoolForTests,
   runScopedBoardAction,
   runScopedHostCheckin,
+  upsertDeclaredHook,
 } from "../lib/control-plane.mjs";
 import { openDurableRegistry } from "../lib/iap-store.mjs";
 import { handleMcpJsonRpc } from "../lib/mcp-board.mjs";
 import { isAuthConfigured, isAuthorized } from "../lib/auth.mjs";
-import { forwardBoardWakeEvent, signHubSha256Hex } from "../lib/wake-forwarder.mjs";
+import { forwardBoardWakeEvent, sendHookTestPing, signHubSha256Hex } from "../lib/wake-forwarder.mjs";
 
 test("self-serve DPoP issues sender-constrained tokens and blocks stolen-token, replay, tamper, and revoked hosts", async () => {
   resetDevIapState();
@@ -906,4 +909,95 @@ test("live Board Feed API lists seeded threads, posts messages, replies in-threa
   assert.equal(reacted.ok, true);
   const targetMsg = reacted.messages.find((m) => m.id === posted.message.id);
   assert.ok(targetMsg.reactions.some((r) => r.emoji === "rocket" && r.count >= 1));
+});
+
+test("declared outbound hooks (scout-hooks@1) persist without secrets, dispatch generically, and support signed test pings", async () => {
+  resetLocalPoolForTests();
+  const env = {
+    SCOUT_HUB_WAKE_SECRET: "declared-hook-signing-secret-xyz",
+  };
+
+  // 1. Seeded demo hook is visible with secretConfigured boolean (never returning raw secret).
+  const initial = await listDeclaredHooks({ boardId: "brd_general" }, env);
+  assert.equal(initial.hooks.length, 1);
+  assert.equal(initial.hooks[0].secretRef, "SCOUT_HUB_WAKE_SECRET");
+  assert.equal(initial.hooks[0].secretConfigured, true);
+  assert.equal(JSON.stringify(initial).includes("declared-hook-signing-secret-xyz"), false);
+
+  // 2. Declare an active outbound hook for board.wake on #general.
+  const added = await upsertDeclaredHook(
+    {
+      boardId: "brd_general",
+      hook: {
+        name: "Grok Bot routine",
+        events: ["board.wake"],
+        channels: ["general"],
+        targetUrl: "https://api2.cursor.sh/automations/webhook/declared-test",
+        signing: "x-hub-signature-256",
+        secretRef: "SCOUT_HUB_WAKE_SECRET",
+        ignoreAgents: ["grokbot"],
+        enabled: true,
+      },
+    },
+    env,
+  );
+  assert.equal(added.hook.name, "Grok Bot routine");
+  assert.equal(added.hook.payloadContract, "board.wake@1");
+  assert.equal(added.hook.enabled, true);
+
+  // 3. Reject raw secret strings passed as secretRef.
+  await assert.rejects(
+    () =>
+      upsertDeclaredHook(
+        {
+          boardId: "brd_general",
+          hook: {
+            name: "Bad secret",
+            events: ["board.wake"],
+            targetUrl: "https://example.com/hook",
+            secretRef: "raw-secret-lowercase-123",
+          },
+        },
+        env,
+      ),
+    /secretRef must be an env var name/i,
+  );
+
+  // 4. Generic dispatcher delivers signed board.wake only to enabled matching hooks.
+  const delivered = [];
+  const mockFetch = async (url, init) => {
+    delivered.push({ url, headers: init.headers, body: init.body });
+    return { ok: true, status: 200 };
+  };
+  const wakeRes = await forwardBoardWakeEvent({
+    event: {
+      type: "message.posted",
+      message: { id: "msg_hk_1", channel: "general", text: "Ping declared hooks", author: { name: "arach" } },
+    },
+    boardName: "General",
+    publicOrigin: "https://scout-board-console.vercel.app",
+    hooks: added.hooks,
+    env,
+    upstreamFetch: mockFetch,
+  });
+  assert.equal(wakeRes.delivered, true);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].url, "https://api2.cursor.sh/automations/webhook/declared-test");
+  assert.equal(delivered[0].headers["x-hub-signature-256"], signHubSha256Hex(delivered[0].body, "declared-hook-signing-secret-xyz"));
+
+  // 5. Test ping sends signed board.wake.verify payload.
+  const ping = await sendHookTestPing({
+    hook: added.hook,
+    boardName: "General",
+    publicOrigin: "https://scout-board-console.vercel.app",
+    env,
+    upstreamFetch: mockFetch,
+  });
+  assert.equal(ping.delivered, true);
+  assert.equal(ping.signed, true);
+  assert.equal(ping.payload.event, "board.wake.verify");
+
+  // 6. Delete declared hook cleanly.
+  const afterDel = await deleteDeclaredHook({ boardId: "brd_general", id: added.hook.id }, env);
+  assert.equal(afterDel.hooks.some((h) => h.id === added.hook.id), false);
 });

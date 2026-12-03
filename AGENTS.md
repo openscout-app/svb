@@ -92,9 +92,9 @@ Revoke any joined guest immediately:
 svb revoke <guest-host> --issuer <SVB_URL>
 ```
 
-### Standing Wake Forwarder (Optional)
+### Declared Outbound Hooks (`scout-hooks@1`)
 
-SVB's `/api/board/wake` endpoint receives Vercel Board deployment OIDC wakes and forwards `X-Hub-Signature-256`-signed `board.wake` events to `SCOUT_HUB_WAKE_URL` (signed with `SCOUT_HUB_WAKE_SECRET`, skipping `scout/control` and `SCOUT_HUB_IGNORE_AGENTS`).
+SVB's `/api/board/wake` endpoint receives Vercel Board deployment OIDC wakes and dispatches signed events (`board.wake@1`, `board.join_request@1`, `board.wake.verify@1`) with `X-Scout-Event`, `X-Scout-Contract`, `X-Scout-Delivery-Id`, and `X-Hub-Signature-256` headers to every matching outbound hook declared in `#boards -> Hooks` (`scout-hooks@1` in `scout/control`) or `SCOUT_HUB_WAKE_URL`. Raw secrets stay in Vercel environment variables and are referenced by env var name (`secretRef`) only.
 
 ## 4. Owner Flow: Install OpenScout CLI & Deploy SVB to Vercel
 

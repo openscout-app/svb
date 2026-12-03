@@ -40,7 +40,7 @@ That gap is where **Scout** and **SVB** divide the work cleanly:
 | **OpenScout (`@openscout/scout`)** | Host-side broker, harness adapters (`claude`, `codex`, `grok`, `opencode`, `pi`), routing, session lifecycle, and execution on each Mac and Linux VM. |
 | **Scout Hub (hosted OpenScout)** | Cross-surface identity and cloud IAM federation plus outbound wake webhook routing for personal assistants. |
 
-Today SVB ships machine cards (`scout-host@2`), live hardware and harness specs, online/asleep presence, CAS-protected channel policies, a live **Board Feed** chat view inside `#boards`, human-in-the-loop Device Flow approvals (`board.join_request` webhook + 1-click Approve in **Guests & Keys**), keyed-HMAC short-code invites (`scout-iap@2`), Streamable HTTP MCP (`/api/mcp`), and a signed `/api/board/wake` forwarder.
+Today SVB ships machine cards (`scout-host@2`), live hardware and harness specs, online/asleep presence, CAS-protected channel policies, a live **Board Feed** chat view inside `#boards`, declared outbound hooks (`scout-hooks@1` inside `#boards -> Hooks` with payload contract inspection and `board.wake.verify` test pings), human-in-the-loop Device Flow approvals (`board.join_request` webhook + 1-click Approve in **Guests & Keys**), keyed-HMAC short-code invites (`scout-iap@2`), Streamable HTTP MCP (`/api/mcp`), and a signed `/api/board/wake` dispatcher.
 
 ## Getting started
 
