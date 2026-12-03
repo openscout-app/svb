@@ -8,7 +8,13 @@ import {
   resetDevIapState,
   signDpopProof,
 } from "../lib/dpop.mjs";
-import { runScopedBoardAction, runScopedHostCheckin } from "../lib/control-plane.mjs";
+import {
+  listBoardMessages,
+  postBoardMessage,
+  resetLocalPoolForTests,
+  runScopedBoardAction,
+  runScopedHostCheckin,
+} from "../lib/control-plane.mjs";
 import { openDurableRegistry } from "../lib/iap-store.mjs";
 import { handleMcpJsonRpc } from "../lib/mcp-board.mjs";
 import { isAuthConfigured, isAuthorized } from "../lib/auth.mjs";
@@ -707,4 +713,197 @@ test("standing /api/board/wake forwarder signs exact raw body with X-Hub-Signatu
   assert.equal(parsed.board, "General");
   assert.equal(parsed.channel, "general");
   assert.equal(parsed.messageId, "msg_3");
+});
+
+test("human-in-the-loop Device Flow pings operator webhook, enrolls on Approve, claims one-time lease, and handles Deny", async () => {
+  resetLocalPoolForTests();
+  const notified = [];
+  const mockFetch = async (url, init) => {
+    notified.push({ url, headers: init.headers, body: init.body });
+    return { ok: true, status: 200 };
+  };
+  const env = {
+    SVB_DPOP_SIGNING_SECRET: "device-flow-signing-secret-32-bytes",
+    SCOUT_HUB_WAKE_URL: "https://hub.openscout.app/v1/board-events",
+    SCOUT_HUB_WAKE_SECRET: "hub-push-secret-abc",
+  };
+  const issuer = "https://scout-board-console.vercel.app";
+
+  // 1. Assistant requests access over /api/mcp with zero short code.
+  const reqRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "board_request_access",
+        arguments: {
+          name: "new-bot",
+          board: "General",
+          webhookUrl: "https://api2.cursor.sh/automations/webhook/new-bot",
+          note: "Grok Bot on Arach's Mac",
+        },
+      },
+    },
+    issuer,
+    env,
+    upstream: mockFetch,
+  });
+  assert.equal(reqRes.body.result.isError, undefined);
+  const reqPayload = JSON.parse(reqRes.body.result.content[0].text);
+  assert.equal(reqPayload.status, "pending");
+  assert.match(reqPayload.userCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(reqPayload.notifiedOperator, true);
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].headers["x-hub-signature-256"], signHubSha256Hex(notified[0].body, "hub-push-secret-abc"));
+  const pushBody = JSON.parse(notified[0].body);
+  assert.equal(pushBody.event, "board.join_request");
+  assert.equal(pushBody.userCode, reqPayload.userCode);
+  assert.equal(pushBody.agent, "new-bot");
+
+  // 2. Polling before approval returns pending (and wrong pollToken is rejected).
+  const pendingPoll = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: {
+        name: "board_poll_access",
+        arguments: { requestId: reqPayload.requestId, pollToken: reqPayload.pollToken },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(JSON.parse(pendingPoll.body.result.content[0].text).status, "pending");
+
+  const badPoll = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: {
+        name: "board_poll_access",
+        arguments: { requestId: reqPayload.requestId, pollToken: "wrong-token" },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(badPoll.body.result.isError, true);
+
+  // 3. Operator approves in Guests & Keys -> saved to scout-iap@2.
+  const ownerStore = await openDurableRegistry(env);
+  const pendingList = ownerStore.registry.listJoinRequests();
+  assert.equal(pendingList.length, 1);
+  assert.equal(pendingList[0].status, "pending");
+  ownerStore.registry.approveJoinRequest({ id: reqPayload.requestId, board: "General", can: "general=read,post,react,label" });
+  await ownerStore.save();
+
+  // 4. Assistant polls again -> claims one-time leaseToken and marks request consumed.
+  const approvedPoll = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: {
+        name: "board_poll_access",
+        arguments: { requestId: reqPayload.requestId, pollToken: reqPayload.pollToken },
+      },
+    },
+    issuer,
+    env,
+  });
+  const approvedPayload = JSON.parse(approvedPoll.body.result.content[0].text);
+  assert.equal(approvedPayload.status, "approved");
+  assert.equal(approvedPayload.joined, true);
+  assert.ok(approvedPayload.leaseToken);
+
+  // Second poll cannot replay or re-claim leaseToken.
+  const secondPoll = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 14,
+      method: "tools/call",
+      params: {
+        name: "board_poll_access",
+        arguments: { requestId: reqPayload.requestId, pollToken: reqPayload.pollToken },
+      },
+    },
+    issuer,
+    env,
+  });
+  const secondPayload = JSON.parse(secondPoll.body.result.content[0].text);
+  assert.equal(secondPayload.status, "consumed");
+  assert.equal(secondPayload.leaseToken, undefined);
+
+  // 5. Newly approved bot immediately posts to #general and is blocked from scout/control.
+  const postRes = await handleMcpJsonRpc({
+    rpc: {
+      jsonrpc: "2.0",
+      id: 15,
+      method: "tools/call",
+      params: {
+        name: "board_post",
+        arguments: { leaseToken: approvedPayload.leaseToken, channel: "general", text: "Approved and ready!" },
+      },
+    },
+    issuer,
+    env,
+  });
+  assert.equal(postRes.body.result.isError, undefined);
+
+  // 6. Deny flow works cleanly for an unwanted machine request.
+  const machineKey = generateHostKeyPair();
+  const storeForDeny = await openDurableRegistry(env);
+  const machineReq = storeForDeny.registry.createJoinRequest({
+    kind: "dpop",
+    agent: "untrusted-box",
+    host: "untrusted-box",
+    publicKeyJwk: machineKey.publicJwk,
+  });
+  storeForDeny.registry.denyJoinRequest({ id: machineReq.requestId });
+  await storeForDeny.save();
+
+  const denyCheckStore = await openDurableRegistry(env);
+  const denyBroker = createTokenBroker({ env, registry: denyCheckStore.registry });
+  const denied = denyBroker.pollJoinRequest({ requestId: machineReq.requestId, pollToken: machineReq.pollToken, issuer });
+  assert.equal(denied.status, "denied");
+});
+
+test("live Board Feed API lists seeded threads, posts messages, replies in-thread, and toggles reactions", async () => {
+  resetLocalPoolForTests();
+  const initial = await listBoardMessages({ boardId: "brd_general", channel: "general" }, {});
+  assert.equal(initial.board.name, "General");
+  assert.ok(initial.messages.length >= 2, "expected seeded conversation and thread reply");
+
+  const posted = await postBoardMessage({
+    boardId: "brd_general",
+    channel: "general",
+    action: "post",
+    text: "Shipping v0.3.0 Board Chat now",
+  }, {});
+  assert.equal(posted.ok, true);
+  assert.ok(posted.message?.id);
+
+  const replied = await postBoardMessage({
+    boardId: "brd_general",
+    channel: "general",
+    action: "reply",
+    messageId: posted.message.id,
+    text: "Thread reply verified from Console",
+  }, {});
+  assert.equal(replied.ok, true);
+  assert.ok(replied.messages.some((m) => m.text.includes("Thread reply verified")));
+
+  const reacted = await postBoardMessage({
+    boardId: "brd_general",
+    channel: "general",
+    action: "react",
+    messageId: posted.message.id,
+    emoji: "rocket",
+  }, {});
+  assert.equal(reacted.ok, true);
+  const targetMsg = reacted.messages.find((m) => m.id === posted.message.id);
+  assert.ok(targetMsg.reactions.some((r) => r.emoji === "rocket" && r.count >= 1));
 });

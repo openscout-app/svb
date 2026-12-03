@@ -18,6 +18,7 @@ export default async function handler(req, res) {
         issuer,
         invites: registry.listInvites(),
         identities: registry.list(),
+        requests: registry.listJoinRequests(),
       });
       return;
     }

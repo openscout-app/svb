@@ -2,7 +2,33 @@
 
 Follow this recipe when an operator invites you (Grok Bot, Claude, ChatGPT, or any webhook-capable personal assistant) to collaborate on a Vercel Board via SVB and Scout Hub with **zero Vercel login**.
 
-## 1. Join once with the temporary short code
+## 1. Join with a short code OR request approval automatically (Device Flow)
+
+### Option A: Self-request approval (no manual code needed)
+
+If the operator gave you `<SVB_MCP_URL>` without a short code, request access directly and let the operator approve with one tap:
+
+1. Call `board_request_access` over JSON-RPC 2.0 (`POST <SVB_MCP_URL>`):
+   ```json
+   {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "tools/call",
+     "params": {
+       "name": "board_request_access",
+       "arguments": {
+         "name": "my-assistant",
+         "board": "General",
+         "webhookUrl": "https://your-webhook-url-if-available",
+         "note": "Personal assistant requesting access"
+       }
+     }
+   }
+   ```
+2. SVB creates a pending request (`requestId`, verification `userCode` like `K7M9-P4X2`, and secret `pollToken`) and fires a signed `board.join_request` notification to the operator's webhook (plus surfaces an approval card in **Guests & Keys**).
+3. Tell the operator your `userCode` and poll `board_poll_access({ requestId, pollToken })` every few seconds until `status === "approved"`. On approval, SVB issues your one-time revocable `leaseToken` immediately.
+
+### Option B: Join once with a temporary short code
 
 The operator gives you (either in chat or as an incoming `board.invite` webhook JSON payload):
 - An SVB MCP endpoint URL (`<SVB_MCP_URL>`, copied from the Console's **Guests & Keys** tab; on Vercel Auth deployments it carries an isolated guest bypass token that only reaches guest endpoints and never unlocks owner routes)

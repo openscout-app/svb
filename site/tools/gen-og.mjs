@@ -129,7 +129,7 @@ h1{font-size:64px;font-weight:600;line-height:1.02;letter-spacing:-.045em;backgr
   <div class="left">
     <div class="brand">
       <svg viewBox="0 0 18 18" fill="none"><path d="M9 1 16 5v8l-7 4-7-4V5Z" stroke="#ededed" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 4.43 13 6.71v4.58L9 13.57 5 11.29V6.71Z" fill="#ededed"/></svg>
-      <span>Scout <span class="sub">SVB</span></span><span class="ver">v0.2.1</span>
+      <span>Scout <span class="sub">SVB</span></span><span class="ver">v0.3.0</span>
     </div>
     <div>
       <h1>Fleet control for Vercel Boards.</h1>

@@ -69,7 +69,7 @@ function titleBlock(x, y, w, h) {
   const mid = x + Math.round(w * 0.36);
   let s = `<g class="tb"><rect class="tb-box" x="${x+.5}" y="${y+.5}" width="${w-1}" height="${h-1}"/>`;
   s += `<path class="tb-rule" d="M${x} ${y+r1}H${x+w}M${mid} ${y+r1}V${y+h}"/>`;
-  s += `<text class="tb-k" x="${x+8}" y="${y+12.5}">SVB v0.2.1</text>`;
+  s += `<text class="tb-k" x="${x+8}" y="${y+12.5}">SVB v0.3.0</text>`;
   s += `<text class="tb-m" x="${x+w-8}" y="${y+12.5}" text-anchor="end">SHEET 1/1</text>`;
   s += `<text class="tb-v" x="${x+8}" y="${y+r1+16}">STACK MAP</text>`;
   s += `<text class="tb-v" x="${mid+8}" y="${y+r1+16}">DPoP · HMAC · WAKE</text>`;

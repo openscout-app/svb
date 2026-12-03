@@ -24,6 +24,8 @@ import iapVerifyHandler from "../api/iap/verify.js";
 import iapInvitesHandler from "../api/iap/invites.js";
 import iapJoinHandler from "../api/iap/join.js";
 import iapBoardHandler from "../api/iap/board.js";
+import iapRequestsHandler from "../api/iap/requests.js";
+import messagesHandler from "../api/messages.js";
 import mcpHandler from "../api/mcp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -59,6 +61,8 @@ const API_ROUTES = new Map([
   ["/api/iap/invites", iapInvitesHandler],
   ["/api/iap/join", iapJoinHandler],
   ["/api/iap/board", iapBoardHandler],
+  ["/api/iap/requests", iapRequestsHandler],
+  ["/api/messages", messagesHandler],
   ["/api/mcp", mcpHandler],
 ]);
 

@@ -27,7 +27,7 @@ const NAV_GROUPS = [
 const PAGE_META = {
   overview: { title: "Overview", sub: "connected hosts, active boards and machine specs" },
   hosts: { title: "Hosts", sub: "connected computers, hardware specs and coding harnesses" },
-  boards: { title: "Boards", sub: "channel policy, team defaults and scout/control" },
+  boards: { title: "Boards", sub: "live channel feed, channel policy, team defaults and scout/control" },
   access: { title: "Guests & Keys", sub: "mint temporary short codes, distribute personal-agent recipes, and revoke access" },
   commands: { title: "Commands", sub: "Scout CLI and host-sync commands for this workspace" },
 };
@@ -95,7 +95,7 @@ const state = {
   boards: [],
   selectedBoardId: null,
   page: readHashPage(),
-  tab: "channels",
+  tab: "feed",
   sheetMessage: null, // { boardId, messageId }
   navFolded: (() => { try { return localStorage.getItem("scout-vc:folded") === "1"; } catch { return false; } })(),
   navWidth: readWidth("scout-vc:nav-w", NAV_DEFAULT, NAV_MIN, NAV_MAX),
@@ -113,6 +113,17 @@ const state = {
   inviteBusy: false,
   latestInvite: null,
   guestIdentities: [],
+  joinRequests: [],
+  recentDecisions: [], // { id, userCode, agent, host, boards, can, kind, action, claimed, at }
+  claimWatchTimer: null,
+  feedChannelByBoard: {},
+  feedCache: {},
+  feedLoading: {},
+  feedErrors: {},
+  feedDraft: "",
+  feedReplyTo: null, // { key, id, author, text }
+  feedSending: false,
+  feedScrollBottom: false,
 };
 
 function esc(value) {
@@ -167,7 +178,7 @@ async function apiPost(path, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
   return data;
 }
 
@@ -191,12 +202,17 @@ async function loadGuestIdentities() {
   try {
     const data = await apiGet("/api/iap/invites");
     state.guestIdentities = Array.isArray(data.identities) ? data.identities : [];
+    state.joinRequests = Array.isArray(data.requests) ? data.requests : [];
   } catch {
     // Non-fatal if IAP is unavailable.
   }
 }
 
 async function loadBoards() {
+  const feedBoard = activeBoard();
+  if (feedBoard && state.page === "boards" && state.tab === "feed") {
+    void loadFeed(feedBoard.id, feedChannelFor(feedBoard), { silent: true });
+  }
   try {
     const data = await apiGet("/api/boards");
     state.authRequired = false;
@@ -220,6 +236,441 @@ async function loadBoards() {
 
 function replaceBoard(board) {
   state.boards = state.boards.map((b) => (b.id === board.id ? board : b));
+}
+
+// ── v0.3.0: live board feed + device-flow approvals ─────────────────────────
+const EMOJI = {
+  eyes: "👀", thumbs_up: "👍", "+1": "👍", thumbsup: "👍", rocket: "🚀", heart: "❤️", tada: "🎉",
+  white_check_mark: "✅", check: "✅", fire: "🔥", raised_hands: "🙌", wave: "👋", thinking: "🤔", "100": "💯",
+};
+const QUICK_REACTS = ["eyes", "thumbs_up", "rocket"];
+
+function emojiGlyph(name) {
+  const key = String(name || "").replace(/^:|:$/g, "");
+  return EMOJI[key] || EMOJI[key.toLowerCase()] || (/^[a-z0-9_+-]+$/i.test(key) ? `:${key}:` : key);
+}
+
+function clockTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function timeLeft(iso) {
+  const ms = Date.parse(iso || "") - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return "expired";
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m left`;
+  return `${m}m ${String(s % 60).padStart(2, "0")}s left`;
+}
+
+function pendingRequests() {
+  return (state.joinRequests || []).filter((r) => r.status === "pending" && Date.parse(r.expiresAt || "") > Date.now());
+}
+
+function feedChannels(board) {
+  return (board?.channels || []).filter((c) => c.channel !== "scout/control");
+}
+
+function feedChannelFor(board) {
+  const list = feedChannels(board);
+  const picked = state.feedChannelByBoard[board?.id];
+  if (picked && list.some((c) => c.channel === picked)) return picked;
+  return list.find((c) => c.channel === "general")?.channel || list[0]?.channel || "general";
+}
+
+function feedKey(boardId, channel) {
+  return `${boardId}::${channel}`;
+}
+
+function feedSignature(messages) {
+  return (messages || []).map((m) => `${m.id}:${m.revision}:${(m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",")}`).join("|");
+}
+
+async function loadFeed(boardId, channel, { silent = false, toBottom = false } = {}) {
+  const key = feedKey(boardId, channel);
+  if (state.feedLoading[key]) return;
+  state.feedLoading[key] = true;
+  if (!silent) state.feedErrors[key] = null;
+  try {
+    const data = await apiGet(`/api/messages?board=${encodeURIComponent(boardId)}&channel=${encodeURIComponent(channel)}&limit=60`);
+    const next = Array.isArray(data.messages) ? data.messages : [];
+    const prev = state.feedCache[key];
+    const changed = !prev || feedSignature(prev) !== feedSignature(next);
+    state.feedCache[key] = next;
+    state.feedErrors[key] = null;
+    state.feedLoading[key] = false;
+    if (changed || !silent) {
+      if (!prev || toBottom) state.feedScrollBottom = true;
+      if (state.page === "boards" && state.tab === "feed") render();
+    }
+  } catch (err) {
+    if (err?.status === 401) { state.authRequired = true; render(); return; }
+    state.feedErrors[key] = err?.message || "Could not load messages.";
+    state.feedLoading[key] = false;
+    if (!silent) render();
+  } finally {
+    state.feedLoading[key] = false;
+  }
+}
+
+function ensureFeedLoaded(board) {
+  if (!board || state.page !== "boards" || state.tab !== "feed") return;
+  const ch = feedChannelFor(board);
+  const key = feedKey(board.id, ch);
+  if (!state.feedCache[key] && !state.feedLoading[key] && !state.feedErrors[key]) {
+    queueMicrotask(() => void loadFeed(board.id, ch));
+  }
+}
+
+async function sendFeed(board, body, { toBottom = false } = {}) {
+  const ch = feedChannelFor(board);
+  const key = feedKey(board.id, ch);
+  const data = await apiPost("/api/messages", { boardId: board.id, channel: ch, ...body });
+  if (Array.isArray(data.messages)) state.feedCache[key] = data.messages;
+  if (toBottom) state.feedScrollBottom = true;
+  return data;
+}
+
+function authorBadge(author) {
+  const handle = String(author?.handle || author?.name || "");
+  if (!handle || handle === "client" || handle === "operator") return "owner";
+  if (allComputers().some((c) => c.host === handle)) return "host";
+  if ((state.guestIdentities || []).some((g) => (g.allowedAgents || []).includes(handle) || g.host === handle)) return "guest";
+  return "agent";
+}
+
+function renderFeedMessage(m, { reply = false } = {}) {
+  const name = m.author?.name || m.author?.handle || "unknown";
+  const handle = m.author?.handle && m.author.handle !== name ? m.author.handle : "";
+  const badge = authorBadge(m.author);
+  const initial = (name.replace(/^[^a-z0-9]+/i, "")[0] || "?").toUpperCase();
+  const absTime = m.createdAt ? new Date(m.createdAt).toISOString().replace("T", " ").slice(0, 19) + " UTC" : "";
+  const isReplying = state.feedReplyTo?.id === m.id;
+  return `
+    <article class="sf-msg${reply ? " sf-msg--reply" : ""}" data-msg-id="${esc(m.id)}" data-replying="${isReplying}">
+      <span class="sf-msg-av" aria-hidden="true">${esc(initial)}</span>
+      <div class="sf-msg-main">
+        <header class="sf-msg-head">
+          <b class="sf-msg-author">${esc(name)}</b>
+          ${handle ? `<span class="sf-msg-handle">@${esc(handle)}</span>` : ""}
+          <span class="sf-msg-badge" data-kind="${badge}">${badge}</span>
+          <time class="sf-msg-time" datetime="${esc(m.createdAt || "")}" title="${esc(absTime)}">${esc(clockTime(m.createdAt))}<span class="sf-msg-ago"> · ${esc(ago(m.createdAt))}</span></time>
+        </header>
+        <div class="sf-msg-body">${esc(m.text)}</div>
+        ${(m.reactions || []).length ? `
+          <div class="sf-msg-reacts">
+            ${m.reactions.map((r) => `
+              <button type="button" class="sf-react" data-react-msg="${esc(m.id)}" data-react-emoji="${esc(r.emoji)}" aria-pressed="${(r.users || []).some((u) => /(^|:)client$/.test(u))}" title="${esc(`${r.emoji} · ${(r.users || []).join(", ")}`)}">
+                <span class="sf-react-glyph">${esc(emojiGlyph(r.emoji))}</span><span class="sf-react-n">${r.count}</span>
+              </button>
+            `).join("")}
+          </div>
+        ` : ""}
+      </div>
+      <div class="sf-msg-actions" role="group" aria-label="Message actions">
+        ${QUICK_REACTS.map((e) => `<button type="button" class="sf-msg-act" data-react-msg="${esc(m.id)}" data-react-emoji="${e}" title="React ${e}" aria-label="React ${e}">${emojiGlyph(e)}</button>`).join("")}
+        <button type="button" class="sf-msg-act sf-msg-act--text" data-reply-msg="${esc(m.id)}">Reply</button>
+      </div>
+    </article>
+  `;
+}
+
+function threadMessages(messages) {
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const rootOf = (m) => {
+    let cur = m;
+    const seen = new Set();
+    while (cur?.re && byId.has(cur.re) && !seen.has(cur.id)) { seen.add(cur.id); cur = byId.get(cur.re); }
+    return cur;
+  };
+  const roots = [];
+  const replies = new Map();
+  for (const m of messages) {
+    const root = m.re ? rootOf(m) : m;
+    if (!root || root.id === m.id) { roots.push(m); continue; }
+    if (!replies.has(root.id)) replies.set(root.id, []);
+    replies.get(root.id).push(m);
+  }
+  return roots.map((r) => ({ root: r, replies: replies.get(r.id) || [] }));
+}
+
+function renderFeed(board) {
+  const channels = feedChannels(board);
+  const ch = feedChannelFor(board);
+  const key = feedKey(board.id, ch);
+  const messages = state.feedCache[key];
+  const err = state.feedErrors[key];
+  const threads = messages ? threadMessages(messages) : [];
+  const reply = state.feedReplyTo && state.feedReplyTo.key === key ? state.feedReplyTo : null;
+  const snippet = reply ? (reply.text.length > 64 ? `${reply.text.slice(0, 64).trim()}…` : reply.text) : "";
+  const countFor = (c) => {
+    const cached = state.feedCache[feedKey(board.id, c.channel)];
+    return cached ? cached.length : c.messages;
+  };
+  return `
+    <div class="sf-feed" data-feed-key="${esc(key)}">
+      <nav class="sf-feed-chans" aria-label="Channels on ${esc(board.name)}">
+        <div class="sf-feed-chans-head sf-eyebrow">Channels</div>
+        ${channels.map((c) => `
+          <button type="button" class="sf-feed-chan" data-feed-channel="${esc(c.channel)}" aria-current="${c.channel === ch ? "true" : "false"}">
+            <span class="sf-feed-chan-name"># ${esc(c.channel)}</span>
+            ${countFor(c) != null ? `<span class="sf-feed-chan-n">${countFor(c)}</span>` : ""}
+          </button>
+        `).join("")}
+      </nav>
+      <section class="sf-feed-main" aria-label="# ${esc(ch)}">
+        <header class="sf-feed-head">
+          <span class="sf-feed-title"><b># ${esc(ch)}</b><span class="sf-sep">·</span><span class="sf-dim">${esc(board.name)}</span></span>
+          <span class="sf-spacer"></span>
+          <span class="sf-mono sf-dim sf-small sf-feed-count">${messages ? `${messages.length} msg` : ""}</span>
+          <button type="button" class="btn btn--ghost sf-feed-refresh" data-feed-refresh="1" ${state.feedLoading[key] ? "disabled" : ""}>Refresh</button>
+        </header>
+        <div class="sf-feed-list" id="sf-feed-list">
+          ${err ? `<div class="sf-feed-empty sf-err">${esc(err)}</div>`
+            : !messages ? `<div class="sf-feed-empty sf-dim">Loading # ${esc(ch)}…</div>`
+            : threads.length === 0 ? `<div class="sf-feed-empty"><b>No messages in # ${esc(ch)} yet.</b><span class="sf-dim">Say hello below. Guests and hosts on ${esc(board.name)} see it on their next wake.</span></div>`
+            : threads.map((t) => `
+              <div class="sf-thread">
+                ${renderFeedMessage(t.root)}
+                ${t.replies.length ? `<div class="sf-thread-replies">${t.replies.map((r) => renderFeedMessage(r, { reply: true })).join("")}</div>` : ""}
+              </div>
+            `).join("")}
+        </div>
+        <form class="sf-composer" id="feed-form" autocomplete="off">
+          ${reply ? `
+            <div class="sf-replybar">
+              <span class="sf-replybar-text">Replying to <b>${esc(reply.author)}</b> <span class="sf-dim">· "${esc(snippet)}"</span></span>
+              <button type="button" class="sf-link" data-reply-cancel="1">Cancel</button>
+            </div>
+          ` : ""}
+          <div class="sf-composer-row">
+            <textarea id="feed-input" class="sf-composer-input" rows="1" placeholder="${reply ? `Reply in thread…` : `Message # ${esc(ch)}…`}" aria-label="Message # ${esc(ch)}" ${state.feedSending ? "disabled" : ""}>${esc(state.feedDraft)}</textarea>
+            <button type="submit" class="btn btn-primary sf-composer-send" ${state.feedSending ? "disabled" : ""}>${state.feedSending ? "Sending…" : reply ? "Reply" : "Send"}</button>
+          </div>
+          <div class="sf-composer-hint sf-mono">Enter to send · Shift+Enter for a new line</div>
+        </form>
+      </section>
+    </div>
+  `;
+}
+
+function renderGuestsRosterSection() {
+  const pending = pendingRequests();
+  const activeGuests = (state.guestIdentities || [])
+    .filter((g) => !g.revoked)
+    .slice()
+    .sort((a, b) => Date.parse(b.enrolledAt || 0) - Date.parse(a.enrolledAt || 0));
+  const activeHosts = new Set(activeGuests.map((g) => g.host));
+  const awaitingClaim = (state.joinRequests || [])
+    .filter((r) => r.status === "approved" && !activeHosts.has(r.enrolledHost || r.host))
+    .slice()
+    .sort((a, b) => Date.parse(b.decidedAt || b.createdAt || 0) - Date.parse(a.decidedAt || a.createdAt || 0));
+  const recentSet = new Set((state.recentDecisions || []).filter((d) => d.action === "approve").map((d) => d.host));
+  const totalCount = pending.length + awaitingClaim.length + activeGuests.length;
+
+  return `
+    <section class="sf-sec">
+      <div class="sf-controls">
+        <h2 class="sf-h2">
+          <span class="sf-num">01</span>Guests &amp; machines
+          ${pending.length ? `<span class="sf-pend-count">${pending.length} pending</span>` : ""}
+        </h2>
+        <span class="sf-dim sf-small">${activeGuests.length} active${awaitingClaim.length ? ` · ${awaitingClaim.length} waiting for poll` : ""}</span>
+      </div>
+      <div class="sf-stack">
+        ${pending.map((r) => {
+          const busy = state.busyKey === `req:${r.id}`;
+          return `
+            <div class="sf-req" data-request-id="${esc(r.id)}">
+              <div class="sf-req-head">
+                <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
+                <span class="sf-pend-tag">pending</span>
+                <span class="sf-invite-code sf-req-code">${esc(r.userCode)}</span>
+                <span class="sf-mono sf-dim sf-small sf-nowrap" data-expires="${esc(r.expiresAt)}">${esc(timeLeft(r.expiresAt))}</span>
+                <span class="sf-spacer"></span>
+                <div class="sf-req-actions">
+                  <button type="button" class="btn" data-deny-request="${esc(r.id)}" ${busy ? "disabled" : ""}>Deny</button>
+                  <button type="button" class="btn btn-primary" data-approve-request="${esc(r.id)}" ${busy ? "disabled" : ""}>${busy ? "Approving…" : "Approve"}</button>
+                </div>
+              </div>
+              <div class="sf-req-body">
+                <div class="sf-req-body-in">
+                  <dl class="sf-req-grid">
+                    <dt>Host</dt><dd class="sf-mono">${esc(r.host)}</dd>
+                    <dt>Kind</dt><dd>${esc(r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")}</dd>
+                    <dt>Boards</dt><dd>${esc((r.boards || []).join(", ") || "default board")}</dd>
+                    <dt>Scope</dt><dd class="sf-mono sf-wrap">${esc(r.can || (r.channels || []).join(", ") || "general")}</dd>
+                    ${r.note ? `<dt>Note</dt><dd class="sf-wrap">${esc(r.note)}</dd>` : ""}
+                    ${r.webhookUrl ? `<dt>Webhook</dt><dd class="sf-mono sf-trunc" title="${esc(r.webhookUrl)}">${esc(r.webhookUrl)}</dd>` : ""}
+                  </dl>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("")}
+        ${awaitingClaim.map((r) => {
+          const host = r.enrolledHost || r.host;
+          const boardLabel = (r.boards || []).join(", ") || "General";
+          return `
+            <div class="sf-req sf-guest-row sf-guest-row--approved" data-guest-host="${esc(host)}" data-awaiting-claim="true">
+              <div class="sf-req-head">
+                <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
+                <span class="sf-ok-tag">${CHECK_SVG}approved</span>
+                <span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>
+                ${r.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${r.webhookUrl}`)}">webhook</span>` : ""}
+                <span class="sf-dim sf-small sf-guest-meta">${esc(r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")} · ${esc(boardLabel)} · ${esc(r.can || "*")}</span>
+                <span class="sf-spacer"></span>
+                <div class="sf-req-actions">
+                  <button type="button" class="btn" data-open-feed-board="${esc((r.boards || [])[0] || "")}">Open Board Feed</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("")}
+        ${activeGuests.map((g) => {
+          const agentLabel = (g.allowedAgents || []).join(", ") || g.host;
+          const boardLabel = (g.allowedBoards || ["*"]).join(", ");
+          const justConnected = recentSet.has(g.host);
+          return `
+            <div class="sf-req sf-guest-row${justConnected ? " sf-guest-row--connected" : ""}" data-guest-host="${esc(g.host)}">
+              <div class="sf-req-head">
+                <b class="sf-guest-name sf-mono">${esc(agentLabel)}</b>
+                <span class="sf-ok-tag">${CHECK_SVG}active</span>
+                ${g.webhookUrl ? `<span class="sf-tag" title="${esc(`Wake webhook: ${g.webhookUrl}`)}">webhook</span>` : ""}
+                <span class="sf-dim sf-small sf-guest-meta">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · ${esc(boardLabel)} · ${esc(g.can || "*")}</span>
+                <span class="sf-spacer"></span>
+                <div class="sf-req-actions">
+                  <button type="button" class="btn" data-open-feed-board="${esc((g.allowedBoards || [])[0] || "")}">Open Board Feed</button>
+                  <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("")}
+        ${totalCount === 0 ? `
+          <div class="sf-req">
+            <p class="sf-dim sf-small">No pending or enrolled guests yet. Mint a short code or share the Device Flow command below to invite a machine or personal assistant.</p>
+          </div>
+        ` : ""}
+      </div>
+    </section>
+  `;
+}
+
+function renderSelfEnroll(origin, num) {
+  const cmd = `npx @openscout/svb join --request --issuer ${origin}`;
+  return `
+    <section class="sf-sec">
+      <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${num}</span>Self-enrollment (Device Flow)</h2></div>
+      <div class="sf-cmdcard">
+        <div class="sf-cmdhead">
+          <b>Let new machines and bots ask to join</b>
+          <span class="sf-dim sf-small">New machines or bots request access themselves, ping you via webhook, and join as soon as you click Approve.</span>
+        </div>
+        <div class="sf-cmdline"><code>${esc(cmd)}</code><button type="button" class="btn" data-copy="${esc(cmd)}">Copy</button></div>
+        <p class="sf-dim sf-small">Assistants over MCP call <code class="sf-inline-code">board_request_access</code> on <code class="sf-inline-code">${esc(`${origin}/api/mcp`)}</code>, then show you their verification code.</p>
+      </div>
+    </section>
+  `;
+}
+
+function startClaimWatcher() {
+  if (state.claimWatchTimer) clearInterval(state.claimWatchTimer);
+  let ticks = 0;
+  state.claimWatchTimer = setInterval(async () => {
+    ticks += 1;
+    const activeHosts = new Set((state.guestIdentities || []).filter((g) => !g.revoked).map((g) => g.host));
+    const hasUnclaimed = (state.recentDecisions || []).some((d) => d.action === "approve" && !d.claimed && !activeHosts.has(d.host));
+    if (!hasUnclaimed || ticks > 12) {
+      clearInterval(state.claimWatchTimer);
+      state.claimWatchTimer = null;
+      return;
+    }
+    await loadGuestIdentities({ silent: true });
+    render();
+  }, 2500);
+}
+
+async function decideRequest(id, action) {
+  const req = (state.joinRequests || []).find((r) => r.id === id);
+  state.busyKey = `req:${id}`;
+  // Morph the clicked card in-place so CSS transitions run smoothly without a full-shell flash.
+  const cardEl = document.querySelector(`.sf-req[data-request-id="${id.replace(/"/g, '\\"')}"]`);
+  if (cardEl) {
+    for (const b of cardEl.querySelectorAll("button")) b.disabled = true;
+    const primaryBtn = cardEl.querySelector(action === "approve" ? "[data-approve-request]" : "[data-deny-request]");
+    if (primaryBtn) primaryBtn.textContent = action === "approve" ? "Approving…" : "Denying…";
+  } else {
+    render();
+  }
+  try {
+    const data = await apiPost("/api/iap/requests", { action, id });
+    if (Array.isArray(data.requests)) state.joinRequests = data.requests;
+    if (Array.isArray(data.identities)) state.guestIdentities = data.identities;
+    const resolvedReq = data.request || req;
+    const entry = resolvedReq
+      ? {
+          id: resolvedReq.id,
+          userCode: resolvedReq.userCode,
+          agent: resolvedReq.agent,
+          host: resolvedReq.enrolledHost || resolvedReq.host,
+          boards: resolvedReq.boards || [],
+          can: resolvedReq.can || "",
+          kind: resolvedReq.kind,
+          action,
+          claimed: Boolean(data.identity),
+          at: Date.now(),
+        }
+      : null;
+    if (entry) {
+      state.recentDecisions = [entry, ...(state.recentDecisions || []).filter((d) => d.id !== entry.id)].slice(0, 4);
+      if (action === "approve" && !entry.claimed) {
+        startClaimWatcher();
+      }
+    }
+
+    if (cardEl && entry) {
+      const head = cardEl.querySelector(".sf-req-head");
+      const boardLabel = (entry.boards || []).join(", ") || "General";
+      const isApproved = action === "approve";
+      if (head) {
+        if (isApproved) {
+          head.innerHTML = `
+            <b class="sf-guest-name sf-mono">${esc(entry.agent)}</b>
+            <span class="sf-ok-tag sf-ok-pop">${CHECK_SVG}${entry.claimed ? "active" : "approved"}</span>
+            ${!entry.claimed ? `<span class="sf-dim sf-small sf-req-status"><span class="sf-pulse-dot" aria-hidden="true"></span>waiting for poll</span>` : ""}
+            <span class="sf-dim sf-small sf-guest-meta">${esc(entry.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")} · ${esc(boardLabel)} · ${esc(entry.can || "*")}</span>
+            <span class="sf-spacer"></span>
+            <div class="sf-req-actions">
+              <button type="button" class="btn" disabled>Open Board Feed</button>
+              ${entry.claimed ? `<button type="button" class="btn" disabled>Revoke</button>` : ""}
+            </div>
+          `;
+        } else {
+          head.innerHTML = `
+            <b class="sf-guest-name sf-mono">${esc(entry.agent)}</b>
+            <span class="sf-tag">denied</span>
+            <span class="sf-dim sf-small">Request denied.</span>
+          `;
+        }
+      }
+      cardEl.classList.add("is-collapsing", isApproved ? "is-approved" : "is-denied");
+      await new Promise((r) => setTimeout(r, 320));
+    }
+
+    state.busyKey = null;
+    showToast(action === "approve"
+      ? (data.identity ? `Approved and enrolled ${req?.agent || "machine"}.` : `Approved ${req?.agent || "request"}. Watching for check-in…`)
+      : `Denied ${req?.agent || "request"}.`);
+  } catch (err) {
+    state.busyKey = null;
+    showToast(err?.message || `Could not ${action} request.`);
+    await loadGuestIdentities();
+    render();
+  }
 }
 
 function activeBoard() {
@@ -511,7 +962,7 @@ function renderHostsPage(board, computers) {
 function renderBoardsPage(board, computers) {
   return `
     <div class="sf-container">
-      ${state.boards.length > 1 ? `
+      ${state.boards.length > 1 && state.tab !== "feed" ? `
         <section class="sf-sec">
           <div class="sf-controls">
             <h2 class="sf-h2">Computers &amp; boards</h2>
@@ -572,13 +1023,14 @@ function renderBoardsPage(board, computers) {
             </div>
             <span class="sf-spacer"></span>
             <div class="sf-seg" role="group" aria-label="Board view">
+              <button type="button" aria-pressed="${state.tab === "feed"}" data-tab="feed">Feed</button>
               <button type="button" aria-pressed="${state.tab === "channels"}" data-tab="channels">Channels <span class="sf-segn">${board.channels.length}</span></button>
               <button type="button" aria-pressed="${state.tab === "defaults"}" data-tab="defaults">Team defaults <span class="sf-segn">${board.teamDefaults.recommended.length}</span></button>
               <button type="button" aria-pressed="${state.tab === "control"}" data-tab="control">scout/control <span class="sf-segn">${board.controlMessages.length}</span></button>
             </div>
           </div>
 
-          <div class="sf-bmeta">
+          <div class="sf-bmeta" data-tab="${esc(state.tab)}">
             <span class="sf-mono sf-dim sf-wrap">${esc(board.boardUrl)}</span>
             <span class="sf-sep">·</span>
             <span class="sf-mono sf-dim">manifest <span class="sf-rev">rev ${board.manifestRevision}</span></span>
@@ -588,6 +1040,7 @@ function renderBoardsPage(board, computers) {
             <span class="sf-dim">${board.schemas.length} schemas registered</span>
           </div>
 
+          ${state.tab === "feed" ? renderFeed(board) : `
           <div class="sf-bgrid">
             <div class="sf-bmain">
               ${state.tab === "channels" ? `
@@ -701,6 +1154,7 @@ function renderBoardsPage(board, computers) {
               </div>
             </aside>
           </div>
+          `}
         </section>
       ` : ""}
     </div>
@@ -738,13 +1192,12 @@ function renderAccessPage(board) {
   const webhookCurl = inv
     ? `curl -sS -X POST "<DEVICE_WEBHOOK_URL>" \\\n  -H "Content-Type: application/json" \\\n  -d '${webhookPayload.replace(/'/g, "'\\''")}'`
     : "";
-  const activeGuests = (state.guestIdentities || []).filter((g) => !g.revoked);
-
   return `
     <div class="sf-container">
+      ${renderGuestsRosterSection()}
       <section class="sf-sec">
         <div class="sf-controls">
-          <h2 class="sf-h2"><span class="sf-num">01</span>Dispatch a temporary short code</h2>
+          <h2 class="sf-h2"><span class="sf-num">02</span>Dispatch a temporary short code</h2>
           <span class="sf-spacer"></span>
           <a class="sf-link" href="/personal-agent.md" target="_blank" rel="noopener">Personal agent recipe</a>
           <a class="sf-link" href="/agents.md" target="_blank" rel="noopener" style="margin-left:12px">Open /agents.md</a>
@@ -789,19 +1242,7 @@ function renderAccessPage(board) {
         </div>
       </section>
 
-      <section class="sf-sec">
-        <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">02</span>Enrolled guests &amp; machines (${activeGuests.length})</h2></div>
-        <div class="sf-cmdcard">
-          ${activeGuests.length === 0 ? `<p class="sf-dim sf-small">No active guests enrolled yet. Generate a temporary short code above to invite a computer or personal assistant.</p>` : activeGuests.map((g) => `
-            <div class="sf-invite-codebar" style="padding:4px 0;border-bottom:1px solid var(--line)">
-              <span class="sf-mono" style="font-size:12.5px"><b>${esc((g.allowedAgents || []).join(", ") || g.host)}</b></span>
-              <span class="sf-dim sf-small">${esc(g.kind === "assistant" ? "assistant · MCP" : "machine · DPoP")} · ${esc(g.host)} · boards: ${esc((g.allowedBoards || ["*"]).join(", "))} · ${esc(g.can || "*")}</span>
-              <span class="sf-spacer"></span>
-              <button type="button" class="btn" data-revoke-guest="${esc(g.host)}">Revoke</button>
-            </div>
-          `).join("")}
-        </div>
-      </section>
+      ${renderSelfEnroll(origin, "03")}
     </div>
   `;
 }
@@ -982,6 +1423,19 @@ function render() {
   const teamLabel = state.team || "local";
   const modeSub = state.mode === "vercel" ? "Vercel API" : state.mode === "url" ? "Board URL" : state.mode === "setup" ? "Needs Vercel CLI" : "Local board";
   const utc = new Date().toISOString().slice(11, 19);
+  const pendingCount = pendingRequests().length;
+
+  // Preserve scroll + composer focus across full re-renders (no flicker / jumps).
+  const prevBody = root.querySelector(".sf-scroll-body");
+  const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+  const prevList = root.querySelector("#sf-feed-list");
+  const prevFeedKey = root.querySelector(".sf-feed")?.getAttribute("data-feed-key") || "";
+  const prevListTop = prevList ? prevList.scrollTop : 0;
+  const prevListAtBottom = prevList ? prevList.scrollHeight - prevList.scrollTop - prevList.clientHeight < 24 : true;
+  const active = document.activeElement;
+  const refocusComposer = active?.id === "feed-input";
+  const selStart = refocusComposer ? active.selectionStart : 0;
+  const selEnd = refocusComposer ? active.selectionEnd : 0;
 
   root.innerHTML = `
     <div class="sf" data-folded="${state.navFolded}" style="--sf-nav-w:${state.navWidth}px">
@@ -1019,7 +1473,8 @@ function render() {
                 <span class="sf-nav-text">${esc(it.label)}</span>
                 ${it.id === "hosts" && computers.length ? `<span class="sf-nav-count">${computers.length}</span>` : ""}
                 ${it.id === "boards" && state.boards.length ? `<span class="sf-nav-count">${state.boards.length}</span>` : ""}
-                ${it.id === "access" && (state.guestIdentities || []).filter((g) => !g.revoked).length ? `<span class="sf-nav-count">${(state.guestIdentities || []).filter((g) => !g.revoked).length}</span>` : ""}
+                ${it.id === "access" && pendingCount ? `<span class="sf-nav-pend" title="${pendingCount} pending ${pendingCount === 1 ? "approval" : "approvals"}" aria-label="${pendingCount} pending">${pendingCount}</span>` : ""}
+                ${it.id === "access" && !pendingCount && (state.guestIdentities || []).filter((g) => !g.revoked).length ? `<span class="sf-nav-count">${(state.guestIdentities || []).filter((g) => !g.revoked).length}</span>` : ""}
               </a>
             `).join("")}
           </nav>
@@ -1076,6 +1531,50 @@ function render() {
       ${state.toast ? `<div class="sf-toast" role="status">${esc(state.toast)}</div>` : ""}
     </div>
   `;
+
+  const nextBody = root.querySelector(".sf-scroll-body");
+  if (nextBody && prevBody) nextBody.scrollTop = prevBodyTop;
+  const nextList = root.querySelector("#sf-feed-list");
+  if (nextList) {
+    const nextKey = root.querySelector(".sf-feed")?.getAttribute("data-feed-key") || "";
+    if (state.feedScrollBottom || nextKey !== prevFeedKey || (prevListAtBottom && prevList)) {
+      nextList.scrollTop = nextList.scrollHeight;
+      if (state.feedCache[nextKey]) state.feedScrollBottom = false;
+    } else {
+      nextList.scrollTop = prevListTop;
+    }
+    if (state.feedScrollToMsg) {
+      const thread = nextList.querySelector(`[data-msg-id="${CSS.escape(state.feedScrollToMsg)}"]`)?.closest(".sf-thread");
+      const last = thread?.querySelector(".sf-thread-replies > .sf-msg:last-child") || thread;
+      last?.scrollIntoView({ block: "nearest" });
+      state.feedScrollToMsg = null;
+    }
+  }
+  const composer = document.getElementById("feed-input");
+  if (composer) {
+    const grow = () => { composer.style.height = "auto"; composer.style.height = `${Math.min(composer.scrollHeight, 160)}px`; };
+    grow();
+    if (refocusComposer || state.feedFocus) {
+      composer.focus();
+      const len = composer.value.length;
+      composer.setSelectionRange(state.feedFocus ? len : selStart, state.feedFocus ? len : selEnd);
+      state.feedFocus = false;
+    }
+    composer.addEventListener("input", () => { state.feedDraft = composer.value; grow(); });
+    composer.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        document.getElementById("feed-form")?.requestSubmit();
+      } else if (e.key === "Escape" && state.feedReplyTo) {
+        e.stopPropagation();
+        state.feedReplyTo = null;
+        state.feedFocus = true;
+        render();
+      }
+    });
+  }
+  ensureFeedLoaded(board);
+  wireFeedAndRequests(board);
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => void loadBoards());
   document.getElementById("btn-close-sheet")?.addEventListener("click", () => { state.sheetMessage = null; render(); });
@@ -1333,6 +1832,129 @@ function render() {
     });
   }
 }
+
+function wireFeedAndRequests(board) {
+  for (const el of document.querySelectorAll("[data-approve-request]")) {
+    el.addEventListener("click", () => void decideRequest(el.getAttribute("data-approve-request"), "approve"));
+  }
+  for (const el of document.querySelectorAll("[data-deny-request]")) {
+    el.addEventListener("click", () => void decideRequest(el.getAttribute("data-deny-request"), "deny"));
+  }
+  for (const el of document.querySelectorAll("[data-dismiss-decision]")) {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-dismiss-decision");
+      const row = el.closest(".sf-req-done");
+      if (row) {
+        row.classList.add("is-leaving");
+        setTimeout(() => {
+          state.recentDecisions = (state.recentDecisions || []).filter((d) => d.id !== id);
+          render();
+        }, 200);
+      } else {
+        state.recentDecisions = (state.recentDecisions || []).filter((d) => d.id !== id);
+        render();
+      }
+    });
+  }
+  for (const el of document.querySelectorAll("[data-open-feed-board]")) {
+    el.addEventListener("click", () => {
+      const name = String(el.getAttribute("data-open-feed-board") || "").trim().toLowerCase();
+      const match = name ? state.boards.find((b) => b.name.toLowerCase() === name || b.id.toLowerCase() === name) : null;
+      if (match) state.selectedBoardId = match.id;
+      state.tab = "feed";
+      go("boards");
+      const target = activeBoard();
+      if (target) void loadFeed(target, feedChannelFor(target), { silent: false });
+    });
+  }
+  if (!board || state.page !== "boards" || state.tab !== "feed") return;
+  const ch = feedChannelFor(board);
+  const key = feedKey(board.id, ch);
+  for (const el of document.querySelectorAll("[data-feed-channel]")) {
+    el.addEventListener("click", () => {
+      const next = el.getAttribute("data-feed-channel");
+      if (next === ch) return;
+      state.feedChannelByBoard[board.id] = next;
+      state.feedReplyTo = null;
+      state.feedScrollBottom = true;
+      render();
+      void loadFeed(board.id, next, { silent: Boolean(state.feedCache[feedKey(board.id, next)]) });
+    });
+  }
+  document.querySelector("[data-feed-refresh]")?.addEventListener("click", (e) => {
+    state.feedErrors[key] = null;
+    e.currentTarget.disabled = true;
+    void loadFeed(board.id, ch);
+  });
+  for (const el of document.querySelectorAll("[data-reply-msg]")) {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-reply-msg");
+      const m = (state.feedCache[key] || []).find((x) => x.id === id);
+      if (!m) return;
+      state.feedReplyTo = { key, id, author: m.author?.name || m.author?.handle || "message", text: String(m.text || "").replace(/\s+/g, " ") };
+      state.feedFocus = true;
+      render();
+    });
+  }
+  document.querySelector("[data-reply-cancel]")?.addEventListener("click", () => {
+    state.feedReplyTo = null;
+    state.feedFocus = true;
+    render();
+  });
+  for (const el of document.querySelectorAll("[data-react-msg]")) {
+    el.addEventListener("click", async () => {
+      const messageId = el.getAttribute("data-react-msg");
+      const emoji = el.getAttribute("data-react-emoji");
+      el.disabled = true;
+      try {
+        await sendFeed(board, { action: "react", messageId, emoji });
+        render();
+      } catch (err) {
+        el.disabled = false;
+        showToast(err?.message || "Could not add reaction.");
+      }
+    });
+  }
+  document.getElementById("feed-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = (document.getElementById("feed-input")?.value || state.feedDraft || "").trim();
+    if (!text || state.feedSending) return;
+    const replyTo = state.feedReplyTo && state.feedReplyTo.key === key ? state.feedReplyTo : null;
+    state.feedSending = true;
+    state.feedDraft = text;
+    render();
+    try {
+      await sendFeed(board, replyTo ? { action: "reply", messageId: replyTo.id, text } : { action: "post", text }, { toBottom: !replyTo });
+      state.feedDraft = "";
+      state.feedReplyTo = null;
+      if (replyTo) state.feedScrollToMsg = replyTo.id;
+    } catch (err) {
+      showToast(err?.message || "Could not send message.");
+    } finally {
+      state.feedSending = false;
+      state.feedFocus = true;
+      render();
+    }
+  });
+}
+
+let feedPollAt = 0;
+setInterval(() => {
+  if (document.hidden || state.authRequired || state.loading) return;
+  for (const el of document.querySelectorAll("[data-expires]")) el.textContent = timeLeft(el.getAttribute("data-expires"));
+  const now = Date.now();
+  if (now - feedPollAt < 15000) return;
+  feedPollAt = now;
+  const board = activeBoard();
+  if (board && state.page === "boards" && state.tab === "feed" && !state.feedSending) {
+    void loadFeed(board.id, feedChannelFor(board), { silent: true });
+  }
+  const before = pendingRequests().map((r) => r.id).join(",");
+  void loadGuestIdentities().then(() => {
+    const after = pendingRequests().map((r) => r.id).join(",");
+    if (after !== before) render();
+  });
+}, 1000);
 
 let gAt = 0;
 window.addEventListener("keydown", (e) => {

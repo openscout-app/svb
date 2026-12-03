@@ -63,6 +63,9 @@ Usage:
       or agent can join your board without ever logging in to Vercel.
 
   svb join <code> [--issuer <url>] [--host <name>]
+  svb join --request --issuer <url> [--agent <name>] [--board <name>] [--bypass <secret>]
+      Join a board with a short code, or request human-in-the-loop approval and
+      wait automatically until the operator clicks Approve in Guests & Keys.
       Redeem a temporary short code on a guest machine, generate a local Ed25519
       keypair, and store an auto-renewing short-lived DPoP board lease.
 
@@ -592,11 +595,151 @@ async function cmdInvite(args) {
   console.log(`  ${data.joinCommand}`);
 }
 
+async function cmdJoinRequest(args) {
+  const issuer = resolveIssuer(args);
+  const host = flagValue(args, "--host") || process.env.SCOUT_HOST_NAME || hostname().replace(/\.local$/i, "");
+  const agent = flagValue(args, "--agent") || host;
+  const board = flagValue(args, "--board") || "";
+  const can = flagValue(args, "--can") || "";
+  const note = flagValue(args, "--note") || "";
+  const bypass = flagValue(args, "--bypass") || process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim() || "";
+  const jsonOut = hasFlag(args, "--json");
+
+  const pair = generateHostKeyPair();
+  const reqUrl = `${issuer}/api/iap/requests`;
+  const headers = {
+    "content-type": "application/json",
+    ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+  };
+
+  const createRes = await fetch(reqUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      action: "create",
+      kind: "dpop",
+      agent,
+      host,
+      ...(board ? { board } : {}),
+      ...(can ? { can } : {}),
+      ...(note ? { note } : {}),
+      publicKeyJwk: pair.publicJwk,
+    }),
+  });
+  const created = await createRes.json().catch(() => ({}));
+  if (!createRes.ok) {
+    console.error(`[svb] Access request failed (HTTP ${createRes.status}): ${created.error || "unknown error"}`);
+    process.exit(1);
+  }
+
+  if (!jsonOut) {
+    console.log(`Access requested for ${agent} on host ${created.request?.host || host}`);
+    console.log(`  Verification code: ${created.userCode}`);
+    console.log(`  Approve in SVB:    ${created.approveUrl}`);
+    if (created.notification?.delivered) {
+      console.log("  Operator notified via webhook.");
+    }
+    console.log("Waiting for operator approval...");
+  }
+
+  const deadline = Date.now() + Math.min(created.ttlSeconds || 900, 900) * 1000;
+  let approvedIdentity = null;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const pollRes = await fetch(reqUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        action: "poll",
+        requestId: created.requestId,
+        pollToken: created.pollToken,
+      }),
+    });
+    const polled = await pollRes.json().catch(() => ({}));
+    if (!pollRes.ok) {
+      console.error(`[svb] Poll failed (HTTP ${pollRes.status}): ${polled.error || "unknown error"}`);
+      process.exit(1);
+    }
+    if (polled.status === "approved" && polled.identity) {
+      approvedIdentity = polled.identity;
+      break;
+    }
+    if (polled.status === "denied") {
+      console.error("[svb] Access request was denied by the operator.");
+      process.exit(1);
+    }
+    if (polled.status === "expired") {
+      console.error("[svb] Access request expired before approval.");
+      process.exit(1);
+    }
+  }
+  if (!approvedIdentity) {
+    console.error("[svb] Timed out waiting for operator approval.");
+    process.exit(1);
+  }
+
+  const approvedAgent = approvedIdentity.allowedAgents?.[0] || agent;
+  const tokenUrl = `${issuer}/api/iap/token`;
+  const proof = signDpopProof({ method: "POST", url: tokenUrl, privateKeyJwk: pair.privateJwk });
+  const tokRes = await fetch(tokenUrl, {
+    method: "POST",
+    headers: {
+      ...headers,
+      dpop: proof,
+    },
+    body: JSON.stringify({
+      host: approvedIdentity.host,
+      agent: approvedAgent,
+      ...(approvedIdentity.allowedBoards?.[0] ? { board: approvedIdentity.allowedBoards[0] } : {}),
+    }),
+  });
+  const lease = await tokRes.json().catch(() => ({}));
+  if (!tokRes.ok) {
+    console.error(`[svb] Approved, but initial DPoP lease failed (HTTP ${tokRes.status}): ${lease.error || "unknown error"}`);
+    process.exit(1);
+  }
+
+  const profile = {
+    issuer,
+    host: approvedIdentity.host,
+    agent: approvedAgent,
+    boards: approvedIdentity.allowedBoards || [],
+    can: approvedIdentity.can,
+    ...(bypass ? { bypass } : {}),
+    thumbprint: pair.thumbprint,
+    privateKeyJwk: pair.privateJwk,
+    publicKeyJwk: pair.publicJwk,
+    lease: {
+      access_token: lease.access_token,
+      expiration_time: lease.expiration_time,
+      expires_in: lease.expires_in,
+    },
+  };
+  const savedPath = saveGuestProfile(profile);
+  if (jsonOut) {
+    console.log(JSON.stringify({ savedPath, identity: approvedIdentity, userCode: created.userCode }, null, 2));
+    return;
+  }
+  console.log(`Approved and joined as ${profile.agent} on host ${profile.host} (${profile.issuer})`);
+  if (profile.boards.length) console.log(`  Boards: ${profile.boards.join(", ")}`);
+  console.log(`  Scope:  ${profile.can}`);
+  console.log(`  Key:    ${savedPath}`);
+  console.log("");
+  console.log("Ready (auto-refreshes 10m DPoP leases, zero Vercel login needed):");
+  console.log("  svb sync --once");
+  console.log("  svb post general \"hello from " + profile.agent + "\"");
+}
+
 async function cmdJoin(args) {
-  const pos = positionalArgs(args, ["--issuer", "--host", "--bypass"]);
+  if (hasFlag(args, "--request")) {
+    await cmdJoinRequest(args);
+    return;
+  }
+  const pos = positionalArgs(args, ["--issuer", "--host", "--bypass", "--agent", "--board", "--can", "--note"]);
   const code = pos[0];
   if (!code) {
     console.error("Usage: svb join <CODE> [--issuer <url>] [--host <name>] [--bypass <secret>]");
+    console.error("   or: svb join --request --issuer <url> [--agent <name>] [--board <name>] [--bypass <secret>]");
     process.exit(1);
   }
   const issuer = resolveIssuer(args);
