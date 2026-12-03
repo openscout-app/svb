@@ -45,6 +45,8 @@ const ICONS = {
   close: `<path d="m4 4 8 8M12 4l-8 8"/>`,
 };
 
+const CHECK_SVG = `<svg class="sf-check" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg>`;
+
 function iconSvg(name) {
   return `<svg class="sf-ico" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name] || ""}</svg>`;
 }
@@ -122,7 +124,7 @@ function esc(value) {
 }
 
 function ago(iso) {
-  if (!iso) return "—";
+  if (!iso) return "never";
   const diff = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   if (diff < 60) return `${diff}s ago`;
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
@@ -445,7 +447,7 @@ function renderOverviewPage(board, computers) {
         <section class="sf-sec">
           <div class="sf-controls">
             <h2 class="sf-h2"><span class="sf-num">06</span>Channels on ${esc(board.name)}</h2>
-            <span class="sf-mono sf-dim sf-small">manifest rev ${board.manifestRevision}</span>
+            <span class="sf-mono sf-dim sf-small">manifest <span class="sf-rev">rev ${board.manifestRevision}</span></span>
             <span class="sf-spacer"></span>
             <button type="button" class="sf-link" data-nav="boards">Delivery &amp; roles</button>
           </div>
@@ -455,8 +457,8 @@ function renderOverviewPage(board, computers) {
                 const busy = state.busyKey === `${board.id}:${ch.channel}`;
                 return `
                   <button type="button" class="sf-qch" aria-pressed="${ch.follow}" data-follow="${esc(ch.channel)}" ${busy ? "disabled" : ""}>
-                    <span># ${esc(ch.channel)}</span>
-                    <span class="sf-small" style="opacity:0.75">${busy ? "…" : ch.follow ? "Following" : "Follow"}</span>
+                    ${ch.follow ? CHECK_SVG : ""}<span class="sf-qch-name"># ${esc(ch.channel)}</span>
+                    <span class="sf-qch-state">${busy ? "…" : ch.follow ? "Following" : "Follow"}</span>
                   </button>
                 `;
               }).join("")}
@@ -516,7 +518,7 @@ function renderBoardsPage(board, computers) {
             <span class="sf-dim sf-small">select a board column to steer its channels</span>
           </div>
           <div class="sf-scroll">
-            <table class="sf-inv">
+            <table class="sf-inv sf-matrix">
               <thead>
                 <tr>
                   <th>Computer</th>
@@ -525,7 +527,7 @@ function renderBoardsPage(board, computers) {
                     <th data-active="${b.id === board?.id}">
                       <button type="button" class="sf-colbtn" data-pick-board="${esc(b.id)}">
                         <b>${esc(b.name)}</b>
-                        <span class="sf-dim sf-mono sf-small">${esc(b.kind)} · rev ${b.manifestRevision}</span>
+                        <span class="sf-dim sf-mono sf-small">${esc(b.kind)} <span class="sf-rev">rev ${b.manifestRevision}</span></span>
                       </button>
                     </th>
                   `).join("")}
@@ -534,16 +536,16 @@ function renderBoardsPage(board, computers) {
               <tbody>
                 ${computers.map((c) => `
                   <tr>
-                    <th><div><b>${esc(c.host)}</b></div><div class="sf-dim sf-mono sf-small">${esc(c.nodeId)}</div></th>
-                    <td><span class="sf-inl"><span class="sf-lamp" data-state="${esc(c.state)}"></span>${esc(c.state)}</span></td>
+                    <th class="sf-hostcell"><b>${esc(c.host)}</b><span class="sf-dim sf-mono sf-small">${esc(c.nodeId)}</span></th>
+                    <td class="sf-nowrap"><span class="sf-inl"><span class="sf-lamp" data-state="${esc(c.state)}"></span>${esc(c.state)}</span></td>
                     ${state.boards.map((b) => {
                       const card = b.hosts.find((h) => h.host === c.host);
                       return `
                         <td data-active="${b.id === board?.id}" data-pick-board="${esc(b.id)}" style="cursor:pointer">
                           ${card ? `
-                            <div>
-                              <div class="${card.converged ? "sf-ok" : "sf-warm"}">${card.converged ? "Converged" : "Catching up"}</div>
-                              <div class="sf-mono sf-dim sf-small">rev ${card.appliedRevision}${b.manifestRevision > card.appliedRevision ? ` → ${b.manifestRevision}` : ""} · ${card.following.length} ch</div>
+                            <div class="sf-cellstack">
+                              <span class="sf-state" data-converged="${card.converged}">${card.converged ? "Converged" : "Catching up"}</span>
+                              <span class="sf-mono sf-dim sf-small sf-nowrap"><span class="sf-rev" data-lag="${!card.converged}">rev ${card.appliedRevision}${b.manifestRevision > card.appliedRevision ? ` → ${b.manifestRevision}` : ""}</span> ${card.following.length} ch</span>
                             </div>
                           ` : `<span class="sf-dim sf-small">Not connected</span>`}
                         </td>
@@ -559,11 +561,10 @@ function renderBoardsPage(board, computers) {
 
       ${board ? `
         <section class="sf-sec">
-          <div class="sf-controls">
+          <div class="sf-controls sf-boardbar">
             <div class="sf-btabs" role="tablist">
               ${state.boards.map((b) => `
                 <button type="button" role="tab" class="sf-btab" aria-selected="${b.id === board.id}" data-pick-board="${esc(b.id)}">
-                  <span class="sf-lamp" data-state="${b.status === "connected" ? "online" : "offline"}"></span>
                   <b>${esc(b.name)}</b>
                   <span class="sf-mono sf-dim sf-small">${esc(b.team || b.kind)}</span>
                 </button>
@@ -571,19 +572,19 @@ function renderBoardsPage(board, computers) {
             </div>
             <span class="sf-spacer"></span>
             <div class="sf-seg" role="group" aria-label="Board view">
-              <button type="button" aria-pressed="${state.tab === "channels"}" data-tab="channels">Channels ${board.channels.length}</button>
-              <button type="button" aria-pressed="${state.tab === "defaults"}" data-tab="defaults">Team defaults ${board.teamDefaults.recommended.length}</button>
-              <button type="button" aria-pressed="${state.tab === "control"}" data-tab="control">scout/control ${board.controlMessages.length}</button>
+              <button type="button" aria-pressed="${state.tab === "channels"}" data-tab="channels">Channels <span class="sf-segn">${board.channels.length}</span></button>
+              <button type="button" aria-pressed="${state.tab === "defaults"}" data-tab="defaults">Team defaults <span class="sf-segn">${board.teamDefaults.recommended.length}</span></button>
+              <button type="button" aria-pressed="${state.tab === "control"}" data-tab="control">scout/control <span class="sf-segn">${board.controlMessages.length}</span></button>
             </div>
           </div>
 
           <div class="sf-bmeta">
-            <span class="sf-mono sf-dim">${esc(board.boardUrl)}</span>
-            <span>·</span>
-            <span class="sf-mono">manifest rev ${board.manifestRevision}</span>
-            <span>·</span>
+            <span class="sf-mono sf-dim sf-wrap">${esc(board.boardUrl)}</span>
+            <span class="sf-sep">·</span>
+            <span class="sf-mono sf-dim">manifest <span class="sf-rev">rev ${board.manifestRevision}</span></span>
+            <span class="sf-sep">·</span>
             <span class="sf-dim">edited ${esc(ago(board.manifestUpdatedAt))}</span>
-            <span>·</span>
+            <span class="sf-sep">·</span>
             <span class="sf-dim">${board.schemas.length} schemas registered</span>
           </div>
 
@@ -591,33 +592,33 @@ function renderBoardsPage(board, computers) {
             <div class="sf-bmain">
               ${state.tab === "channels" ? `
                 <div class="sf-scroll">
-                  <table class="sf-inv">
-                    <thead><tr><th>Channel</th><th>Follow</th><th>Delivery</th><th>Agent role</th><th>Activity</th></tr></thead>
+                  <table class="sf-inv sf-policy">
+                    <thead><tr><th>Channel</th><th>Follow</th><th>Delivery</th><th>Agent role</th><th class="sf-num-col">Activity</th></tr></thead>
                     <tbody>
                       ${board.channels.map((ch) => {
                         const busy = state.busyKey === `${board.id}:${ch.channel}`;
                         return `
                           <tr>
-                            <th>
-                              <span class="sf-mono sf-nowrap"><b># ${esc(ch.channel)}</b></span>
-                              ${ch.recommended ? `<span class="sf-tag" style="margin-left:8px">team default</span>` : ""}
+                            <th class="sf-chcell" data-follow-state="${ch.follow}">
+                              <span class="sf-chname sf-mono"># ${esc(ch.channel)}</span>
+                              ${ch.recommended ? `<span class="sf-tag">team default</span>` : ""}
                             </th>
                             <td>
-                              <button type="button" class="btn ${ch.follow ? "btn--primary" : ""}" data-follow="${esc(ch.channel)}" ${busy ? "disabled" : ""}>
-                                ${busy ? "Saving…" : ch.follow ? "Following" : "Follow"}
+                              <button type="button" class="btn sf-toggle" aria-pressed="${ch.follow}" data-follow="${esc(ch.channel)}" ${busy ? "disabled" : ""}>
+                                ${ch.follow && !busy ? CHECK_SVG : ""}${busy ? "Saving…" : ch.follow ? "Following" : "Follow"}
                               </button>
                             </td>
                             <td>
-                              <select class="sf-input" data-delivery="${esc(ch.channel)}" ${busy || !ch.follow ? "disabled" : ""}>
+                              <select class="sf-input sf-select" data-delivery="${esc(ch.channel)}" ${busy || !ch.follow ? "disabled" : ""}>
                                 ${DELIVERIES.map(([v, l]) => `<option value="${v}" ${ch.delivery === v ? "selected" : ""}>${l}</option>`).join("")}
                               </select>
                             </td>
                             <td>
-                              <select class="sf-input" data-role="${esc(ch.channel)}" ${busy || !ch.follow ? "disabled" : ""}>
+                              <select class="sf-input sf-select" data-role="${esc(ch.channel)}" ${busy || !ch.follow ? "disabled" : ""}>
                                 ${ROLES.map((r) => `<option value="${r}" ${(ch.role || "") === r ? "selected" : ""}>${r || "Default"}</option>`).join("")}
                               </select>
                             </td>
-                            <td class="sf-mono sf-dim sf-nowrap">${ch.messages != null ? `${ch.messages} msg` : "—"}</td>
+                            <td class="sf-mono sf-dim sf-nowrap sf-num-col">${ch.messages != null ? `${ch.messages} msg` : "none"}</td>
                           </tr>
                         `;
                       }).join("")}
@@ -628,7 +629,7 @@ function renderBoardsPage(board, computers) {
                 <div class="sf-panel">
                   <div class="sf-controls">
                     <h3 class="sf-h2">Shared team defaults</h3>
-                    <span class="sf-mono sf-dim sf-small">scout-team-defaults@1 · rev ${board.teamDefaults.revision}</span>
+                    <span class="sf-mono sf-dim sf-small">scout-team-defaults@1 <span class="sf-rev">rev ${board.teamDefaults.revision}</span></span>
                   </div>
                   <p class="sf-dim sf-small">Recommended channels are offered when teammates connect a new computer. Each person still owns their own author-isolated scout-channels@1 manifest.</p>
                   <div>
@@ -640,8 +641,8 @@ function renderBoardsPage(board, computers) {
                           <span class="sf-mono sf-nowrap"><b># ${esc(ch.channel)}</b></span>
                           <span class="sf-dim sf-small">${isRec ? "Recommended on join" : "Optional"}</span>
                           <span class="sf-spacer"></span>
-                          <button type="button" class="btn ${isRec ? "btn--primary" : ""}" data-recommend="${esc(ch.channel)}" ${busy ? "disabled" : ""}>
-                            ${busy ? "Saving…" : isRec ? "Recommended" : "Recommend"}
+                          <button type="button" class="btn sf-toggle" aria-pressed="${isRec}" data-recommend="${esc(ch.channel)}" ${busy ? "disabled" : ""}>
+                            ${isRec && !busy ? CHECK_SVG : ""}${busy ? "Saving…" : isRec ? "Recommended" : "Recommend"}
                           </button>
                         </div>
                       `;
@@ -659,9 +660,9 @@ function renderBoardsPage(board, computers) {
                     ${board.controlMessages.map((m) => `
                       <button type="button" class="sf-ctrlrow" data-inspect-board="${esc(board.id)}" data-inspect-msg="${esc(m.id)}" data-sel="${state.sheetMessage?.messageId === m.id}">
                         <span class="sf-tag">${esc(m.schema || m.kind)}</span>
-                        <b>${esc(m.summary)}</b>
+                        <b class="sf-ctrl-sum">${esc(m.summary)}</b>
                         <span class="sf-spacer"></span>
-                        <span class="sf-mono sf-dim sf-nowrap">rev ${m.revision}</span>
+                        <span class="sf-rev sf-mono sf-nowrap">rev ${m.revision}</span>
                         <span class="sf-dim sf-small sf-nowrap">${esc(ago(m.editedAt))}</span>
                       </button>
                     `).join("")}
@@ -682,7 +683,7 @@ function renderBoardsPage(board, computers) {
                     return `
                       <li data-inspect-board="${esc(board.id)}" data-inspect-msg="${esc(h.messageId)}">
                         <span class="sf-inl"><span class="sf-lamp" data-state="${esc(h.state)}"></span><b>${esc(h.host)}</b></span>
-                        <span class="sf-mono sf-small ${h.converged ? "sf-ok" : "sf-warm"}">${h.converged ? `rev ${h.appliedRevision}` : `rev ${h.appliedRevision} → ${board.manifestRevision}`}</span>
+                        <span class="sf-rev sf-mono" data-lag="${!h.converged}">${h.converged ? `rev ${h.appliedRevision}` : `rev ${h.appliedRevision} → ${board.manifestRevision}`}</span>
                         <div class="sf-list-sub" style="display:flex;align-items:center;gap:8px;margin-top:2px">
                           <span class="sf-dim sf-small">${h.state === "asleep" ? "asleep · converges on wake" : `${h.following.length} channels · ${ago(h.seenAt)}`}</span>
                           <span class="sf-spacer"></span>
@@ -716,11 +717,27 @@ function renderAccessPage(board) {
   const inv = state.latestInvite;
   const invRecipeUrl = inv?.recipeUrl || recipeMdUrl;
   const assistantPrompt = inv
-    ? `Follow the personal agent recipe at ${invRecipeUrl} and join our Vercel Board using temporary code ${inv.code} via MCP ${inv.mcpUrl || mcpUrl} (no Vercel login needed). After joining, post a quick hello in #general and optionally create a webhook wake routine for board.wake events (X-Hub-Signature-256) so we can wake you automatically.`
-    : `Read ${recipeMdUrl} (and ${agentsMdUrl}) to join our Vercel Board with a temporary short code and set up push wake notifications.`;
+    ? `Follow the personal agent recipe at ${invRecipeUrl} and join our Vercel Board using temporary code ${inv.code} via MCP ${inv.mcpUrl || mcpUrl} (no Vercel login needed). Post a quick hello in #general. If your platform supports incoming webhooks (Grok Bot Routines, custom webhook triggers, or a serverless endpoint), create a POST webhook for signed board.wake events (X-Hub-Signature-256) now and reply with your webhook URL so we can wake you automatically without polling.`
+    : `Read ${recipeMdUrl} (and ${agentsMdUrl}) to join our Vercel Board with a temporary short code and register a push wake webhook.`;
   const machinePrompt = inv
     ? `npm install -g @openscout/svb\n${inv.joinCommand || `svb join ${inv.code} --issuer ${inv.issuer || origin}`}\nsvb sync --once\nsvb whoami`
     : `npx @openscout/svb invite ${state.inviteAgent || "grokbot"} --board ${JSON.stringify(boardName)} --can ${JSON.stringify(state.inviteCan || "general=read,post,react,label")} --issuer ${origin}`;
+  const webhookPayload = inv
+    ? JSON.stringify({
+        event: "board.invite",
+        code: inv.code,
+        mcpUrl: inv.mcpUrl || mcpUrl,
+        recipeUrl: invRecipeUrl,
+        issuer: inv.issuer || origin,
+        board: (inv.invite?.boards || [boardName])[0],
+        agent: inv.invite?.agent || state.inviteAgent || "grokbot",
+        can: inv.invite?.can || state.inviteCan || "general=read,post,react,label",
+        ttlSeconds: inv.ttlSeconds || 600,
+      })
+    : "";
+  const webhookCurl = inv
+    ? `curl -sS -X POST "<DEVICE_WEBHOOK_URL>" \\\n  -H "Content-Type: application/json" \\\n  -d '${webhookPayload.replace(/'/g, "'\\''")}'`
+    : "";
   const activeGuests = (state.guestIdentities || []).filter((g) => !g.revoked);
 
   return `
@@ -758,8 +775,10 @@ function renderAccessPage(board) {
                 <span class="sf-spacer"></span>
                 <button type="button" class="btn" data-copy="${esc(inv.code)}">Copy code</button>
               </div>
-              <div class="sf-cmdhead" style="margin-top:4px"><b>For a personal assistant (Grok Bot / Claude / ChatGPT)</b><span class="sf-dim sf-small">Includes join code + /personal-agent.md wake routine recipe</span></div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a personal assistant (Grok Bot / Claude / ChatGPT)</b><span class="sf-dim sf-small">Includes join code + /personal-agent.md wake webhook recipe</span></div>
               <div class="sf-cmdline"><code class="sf-code-multi">${esc(assistantPrompt)}</code><button type="button" class="btn" data-copy="${esc(assistantPrompt)}">Copy assistant recipe</button></div>
+              <div class="sf-cmdhead" style="margin-top:4px"><b>For a webhook-enabled device or routine (board.invite payload)</b><span class="sf-dim sf-small">POST the one-time code directly to an existing incoming webhook</span></div>
+              <div class="sf-cmdline"><code class="sf-code-multi">${esc(webhookCurl)}</code><button type="button" class="btn" data-copy="${esc(webhookCurl)}">Copy webhook POST</button></div>
               <div class="sf-cmdhead" style="margin-top:4px"><b>For a Mac or Linux computer (CLI + Ed25519 DPoP)</b><span class="sf-dim sf-small">Generates a local keypair and auto-refreshes 10m leases</span></div>
               <div class="sf-cmdline"><code class="sf-code-multi">${esc(machinePrompt)}</code><button type="button" class="btn" data-copy="${esc(machinePrompt)}">Copy CLI setup</button></div>
             </div>
@@ -819,19 +838,21 @@ function renderCommandsPage(board) {
   ];
   return `
     <div class="sf-container">
-      <div class="sf-cmdcard" style="margin-bottom:14px;flex-direction:row;align-items:center;justify-content:space-between">
+      <div class="sf-cmdcard sf-banner">
         <div><b>Inviting Grok Bot or a guest computer?</b> <span class="sf-dim sf-small">Use the Guests &amp; Keys view to mint temporary short codes and copy the personal-agent recipe.</span></div>
         <button type="button" class="btn btn-primary" data-nav="access">Open Guests &amp; Keys</button>
       </div>
       ${groups.map((g, idx) => `
         <section class="sf-sec">
           <div class="sf-controls"><h2 class="sf-h2"><span class="sf-num">${String(idx + 1).padStart(2, "0")}</span>${esc(g.title)}</h2></div>
+          <div class="sf-stack">
           ${g.items.map((item) => `
             <div class="sf-cmdcard">
               <div class="sf-cmdhead"><b>${esc(item.title)}</b><span class="sf-dim sf-small">${esc(item.desc)}</span></div>
               <div class="sf-cmdline"><code>${esc(item.cmd)}</code><button type="button" class="btn" data-copy="${esc(item.cmd)}">Copy</button></div>
             </div>
           `).join("")}
+          </div>
         </section>
       `).join("")}
     </div>
@@ -973,7 +994,6 @@ function render() {
       <header class="sf-top">
         <div class="sf-top-left">
           <button class="sf-iconbtn" id="btn-fold" type="button" title="${state.navFolded ? "Expand sidebar" : "Collapse sidebar"}">${iconSvg("sidebar")}</button>
-          <span class="sf-crumb">${esc(meta.title)}</span>
         </div>
 
         <button class="sf-omni" id="btn-palette" type="button">
@@ -983,7 +1003,7 @@ function render() {
         </button>
 
         <div class="sf-top-right">
-          <span class="sf-envpill"><span class="sf-lamp" data-state="online"></span>${esc(modeSub)} · ${esc(teamLabel)}</span>
+          <span class="sf-envpill" title="Board backend">${esc(modeSub)} · ${esc(teamLabel)}</span>
           <button class="btn btn--ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="sf-iconbtn" id="btn-toggle-insp" type="button" aria-pressed="${inspectorOpen}" title="Toggle inspector">${iconSvg("inspector")}</button>
         </div>
@@ -1044,7 +1064,7 @@ function render() {
       </div>
 
       <footer class="sf-status">
-        <span class="sf-status-item"><span class="sf-lamp" data-state="online"></span>Connected · ${esc(modeSub)} (${esc(teamLabel)})</span>
+        <span class="sf-status-item">Connected · ${esc(modeSub)} (${esc(teamLabel)})</span>
         <span>·</span>
         <span class="sf-status-item">${computers.length} ${computers.length === 1 ? "host" : "hosts"} · ${state.boards.length} ${state.boards.length === 1 ? "board" : "boards"}</span>
         ${board ? `<span>·</span><span class="sf-status-item">${esc(board.name)} rev ${board.manifestRevision}</span>` : ""}

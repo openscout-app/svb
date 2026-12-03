@@ -1,0 +1,8 @@
+# SVB (Scout Vercel Board)
+
+> Self-hosted Vercel-authenticated fleet console, keyed-HMAC guest lease broker (`scout-iap@1`), Streamable HTTP MCP bridge (`/api/mcp`), and standing wake forwarder (`/api/board/wake`) for `@vercel/board`.
+
+- [Agent instructions](/agents.md): Install `@openscout/svb`, deploy with Native Vercel Authentication, invite guests from **Guests & Keys** or CLI, or join a board with zero Vercel login.
+- [Personal agent recipe](/personal-agent.md): Worked pattern for Grok Bot and other personal assistants (short-code join over `/api/mcp` + `board.wake` webhook routine signed with `X-Hub-Signature-256`).
+- [GitHub repository](https://github.com/openscout-app/svb)
+- [npm package](https://www.npmjs.com/package/@openscout/svb)
