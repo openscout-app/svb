@@ -44,7 +44,20 @@ const ICONS = {
   theme: `<circle cx="8" cy="8" r="3.5"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>`,
   bell: `<path d="M8 2a3.8 3.8 0 0 0-3.8 3.8v2.5c0 .7-.3 1.4-.8 1.9l-.6.6h10.4l-.6-.6a2.6 2.6 0 0 1-.8-1.9V5.8A3.8 3.8 0 0 0 8 2Z"/><path d="M6.4 12.8a1.7 1.7 0 0 0 3.2 0"/>`,
   close: `<path d="m4 4 8 8M12 4l-8 8"/>`,
+  reply: `<path d="M6.5 4 3 7.5 6.5 11"/><path d="M3.5 7.5h5.8a3.7 3.7 0 0 1 3.7 3.7v.8"/>`,
+  braces: `<path d="M5.5 2.8c-1.3 0-1.8.6-1.8 1.8v1.6c0 .9-.5 1.5-1.4 1.8.9.3 1.4.9 1.4 1.8v1.6c0 1.2.5 1.8 1.8 1.8M10.5 2.8c1.3 0 1.8.6 1.8 1.8v1.6c0 .9.5 1.5 1.4 1.8-.9.3-1.4.9-1.4 1.8v1.6c0 1.2-.5 1.8-1.8 1.8"/>`,
+  lock: `<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/>`,
+  link: `<path d="M9.5 3H13v3.5M13 3 7.5 8.5M11.5 9.5v2.3c0 .7-.5 1.2-1.2 1.2H4.2c-.7 0-1.2-.5-1.2-1.2V5.7c0-.7.5-1.2 1.2-1.2h2.3"/>`,
+  schema: `<path d="M8 1.8 13.4 5v6L8 14.2 2.6 11V5Z"/><path d="M2.6 5 8 8.2 13.4 5M8 8.2v6"/>`,
 };
+
+/** Render a verification code as discrete monospace cells (XXXX-XXXX → 4 · 4). */
+function codeCells(code) {
+  const raw = String(code || "");
+  return `<span class="sf-code-cells" aria-label="${esc(raw)}">${[...raw].map((ch) => ch === "-"
+    ? `<span class="sf-code-sep" aria-hidden="true"></span>`
+    : `<span class="sf-code-cell" aria-hidden="true">${esc(ch)}</span>`).join("")}</span>`;
+}
 
 const CHECK_SVG = `<svg class="sf-check" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg>`;
 
@@ -572,72 +585,89 @@ function renderTaskThread(thread) {
   const statusKind = info.status === "delivered" ? "delivered" : info.status === "replied" ? "replied" : info.status === "received" || info.status === "in_progress" ? "received" : "assigned";
   const canAck = info.status === "assigned";
 
+  const reqName = String(info.requester || "agent");
+  const reqInitial = (reqName.replace(/^[^a-z0-9]+/i, "")[0] || "?").toUpperCase();
+  const checkParts = info.delivery?.checks ? String(info.delivery.checks).split("·").map((c) => c.trim()).filter(Boolean) : [];
+  const stepIndex = info.stages.findIndex((st) => st.state !== "done");
+  const progress = stepIndex === -1 ? info.stages.length : stepIndex;
+
   return `
     <article class="sf-task" data-task-id="${esc(info.taskId)}" data-msg-id="${esc(root.id)}" data-status="${esc(statusKind)}" data-replying="${isReplying}">
-      <header class="sf-task-head">
-        <div class="sf-task-title-row">
-          <span class="sf-task-id sf-mono">${esc(info.taskId)}</span>
-          ${info.priority === "high" || info.priority === "urgent" ? `<span class="sf-task-prio" data-prio="${esc(info.priority)}">${esc(info.priority)}</span>` : ""}
-          <h3 class="sf-task-title">${esc(info.title)}</h3>
-        </div>
-        <div class="sf-task-badges">
-          <span class="sf-task-status" data-status="${esc(statusKind)}">${info.status === "delivered" ? CHECK_SVG : ""}${esc(taskStatusLabel(info.status))}</span>
-          <span class="sf-task-schema sf-mono">scout-task@1</span>
+      <header class="sf-task-msg">
+        <span class="sf-msg-av" aria-hidden="true">${esc(reqInitial)}</span>
+        <div class="sf-task-msg-main">
+          <div class="sf-msg-head sf-task-route">
+            <b class="sf-msg-author">${esc(reqName)}</b>
+            <span class="sf-msg-badge" data-kind="${esc(reqBadge)}">${esc(reqBadge)}</span>
+            <span class="sf-task-arrow" aria-hidden="true">→</span>
+            <span class="sf-task-actor sf-mono">${esc(info.assignee)}</span>
+            <time class="sf-msg-time">${esc(clockTime(root.createdAt))}<span class="sf-msg-ago"> · ${esc(ago(root.createdAt))}</span></time>
+          </div>
+          ${info.summary ? `<p class="sf-msg-body sf-task-brief">${esc(info.summary)}</p>` : ""}
         </div>
       </header>
 
-      <div class="sf-task-route">
-        <span class="sf-task-actor"><b>${esc(info.requester)}</b> <span class="sf-msg-badge" data-kind="${esc(reqBadge)}">${esc(reqBadge)}</span></span>
-        <span class="sf-task-arrow" aria-hidden="true">→</span>
-        <span class="sf-task-actor sf-mono">${esc(info.assignee)}</span>
-        <span class="sf-sep">·</span>
-        <time class="sf-msg-time">${esc(clockTime(root.createdAt))}<span class="sf-msg-ago"> · ${esc(ago(root.createdAt))}</span></time>
-      </div>
-
-      ${info.summary ? `<p class="sf-task-brief">${esc(info.summary)}</p>` : ""}
-
-      <ol class="sf-task-track" aria-label="Task lifecycle">
-        ${info.stages.map((st) => `
-          <li class="sf-task-step" data-state="${esc(st.state)}">
-            <div class="sf-task-step-top">
-              <span class="sf-task-dot" aria-hidden="true">${st.state === "done" ? CHECK_SVG : ""}</span>
-              <span class="sf-task-step-num sf-mono">${esc(st.num)}</span>
-              <span class="sf-task-step-label">${esc(st.label)}</span>
-            </div>
-            <div class="sf-task-step-meta sf-mono">${esc(st.meta)}</div>
-          </li>
-        `).join("")}
-      </ol>
-
-      ${replies.length ? `
-        <div class="sf-task-replies">
-          ${replies.map((r) => renderFeedMessage(r, { reply: true })).join("")}
-        </div>
-      ` : ""}
-
-      ${info.delivery ? `
-        <div class="sf-task-delivery">
-          <div class="sf-task-delivery-head">
-            <span class="sf-ok-tag">${CHECK_SVG}Delivery verified</span>
-            ${info.delivery.checks ? `<span class="sf-task-checks sf-mono">${esc(info.delivery.checks)}</span>` : ""}
+      <section class="sf-task-card" aria-label="${esc(info.taskId)} · ${esc(info.title)}">
+        <div class="sf-task-head">
+          <div class="sf-task-eyebrow">
+            <span class="sf-task-gen">${iconSvg("schema")}<span>scout-task@1</span></span>
+            <span class="sf-task-id sf-mono">${esc(info.taskId)}</span>
+            ${info.priority === "high" || info.priority === "urgent" ? `<span class="sf-task-prio" data-prio="${esc(info.priority)}">${esc(info.priority)}</span>` : ""}
+            <span class="sf-spacer"></span>
+            <span class="sf-task-status" data-status="${esc(statusKind)}">${info.status === "delivered" ? CHECK_SVG : `<span class="sf-task-status-dot" aria-hidden="true"></span>`}${esc(taskStatusLabel(info.status))}</span>
           </div>
-          ${info.delivery.summary ? `<p class="sf-task-delivery-summary">${esc(info.delivery.summary)}</p>` : ""}
-          ${info.delivery.artifactUrl && /^https?:\/\//i.test(info.delivery.artifactUrl) ? `
-            <a class="sf-task-artifact sf-mono" href="${esc(info.delivery.artifactUrl)}" target="_blank" rel="noopener">${esc(info.delivery.artifactUrl)} ↗</a>
-          ` : ""}
+          <h3 class="sf-task-title">${esc(info.title)}</h3>
         </div>
-      ` : ""}
 
-      ${jsonOpen ? `
-        <pre class="sf-task-json sf-mono">${esc(JSON.stringify(info.latestTask, null, 2))}</pre>
-      ` : ""}
+        <ol class="sf-task-track" aria-label="Task lifecycle · ${progress} of ${info.stages.length} complete" style="--sf-task-progress:${progress}">
+          ${info.stages.map((st) => `
+            <li class="sf-task-step" data-state="${esc(st.state)}">
+              <span class="sf-task-dot" aria-hidden="true">${st.state === "done" ? CHECK_SVG : ""}</span>
+              <div class="sf-task-step-text">
+                <span class="sf-task-step-label"><span class="sf-task-step-num sf-mono">${esc(st.num)}</span>${esc(st.label)}</span>
+                <span class="sf-task-step-meta sf-mono">${esc(st.meta)}</span>
+              </div>
+            </li>
+          `).join("")}
+        </ol>
 
-      <footer class="sf-task-foot">
-        ${canAck ? `<button type="button" class="btn" data-task-ack="${esc(root.id)}">Acknowledge receipt</button>` : ""}
-        <button type="button" class="btn ${info.status === "delivered" ? "" : "btn-primary"}" data-reply-msg="${esc(root.id)}">Reply to task</button>
-        <span class="sf-spacer"></span>
-        <button type="button" class="btn btn--ghost sf-mono" data-task-json="${esc(root.id)}" aria-pressed="${jsonOpen}">${jsonOpen ? "Hide JSON" : "scout-task@1"}</button>
-      </footer>
+        ${replies.length ? `
+          <div class="sf-task-replies">
+            <div class="sf-task-sublabel">Thread · ${replies.length}</div>
+            ${replies.map((r) => renderFeedMessage(r, { reply: true })).join("")}
+          </div>
+        ` : ""}
+
+        ${info.delivery ? `
+          <div class="sf-task-delivery">
+            <span class="sf-task-seal" aria-hidden="true">${CHECK_SVG}</span>
+            <div class="sf-task-delivery-main">
+              <div class="sf-task-delivery-head">
+                <b>Delivery verified</b>
+                <span class="sf-task-receipt-id sf-mono">${esc(info.taskId)} · receipt</span>
+              </div>
+              ${info.delivery.summary ? `<p class="sf-task-delivery-summary">${esc(info.delivery.summary)}</p>` : ""}
+              <div class="sf-task-delivery-facts">
+                ${checkParts.map((c) => `<span class="sf-task-check sf-mono">${esc(c)}</span>`).join("")}
+                ${info.delivery.artifactUrl && /^https?:\/\//i.test(info.delivery.artifactUrl) ? `
+                  <a class="sf-task-artifact sf-mono" href="${esc(info.delivery.artifactUrl)}" target="_blank" rel="noopener">${esc(info.delivery.artifactUrl.replace(/^https?:\/\//i, ""))}${iconSvg("link")}</a>
+                ` : ""}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+
+        ${jsonOpen ? `
+          <pre class="sf-task-json sf-mono">${esc(JSON.stringify(info.latestTask, null, 2))}</pre>
+        ` : ""}
+
+        <footer class="sf-task-foot">
+          <button type="button" class="btn ${info.status === "delivered" ? "" : "btn-primary"}" data-reply-msg="${esc(root.id)}">${iconSvg("reply")}Reply to task</button>
+          ${canAck ? `<button type="button" class="btn" data-task-ack="${esc(root.id)}">Acknowledge receipt</button>` : ""}
+          <span class="sf-spacer"></span>
+          <button type="button" class="btn btn--ghost sf-task-json-btn" data-task-json="${esc(root.id)}" aria-pressed="${jsonOpen}">${iconSvg("braces")}${jsonOpen ? "Hide JSON" : "View JSON"}</button>
+        </footer>
+      </section>
     </article>
   `;
 }
@@ -696,8 +726,9 @@ function renderFeed(board) {
         <form class="sf-composer" id="feed-form" autocomplete="off">
           ${reply ? `
             <div class="sf-replybar">
-              <span class="sf-replybar-text">Replying to <b>${esc(reply.author)}</b> <span class="sf-dim">· "${esc(snippet)}"</span></span>
-              <button type="button" class="sf-link" data-reply-cancel="1">Cancel</button>
+              <span class="sf-replybar-ico" aria-hidden="true">${iconSvg("reply")}</span>
+              <span class="sf-replybar-text">Replying to <b>${esc(reply.author)}</b> <span class="sf-dim">· ${esc(snippet)}</span></span>
+              <button type="button" class="sf-replybar-x" data-reply-cancel="1" title="Cancel reply" aria-label="Cancel reply">${iconSvg("close")}</button>
             </div>
           ` : ""}
           <div class="sf-composer-row">
@@ -739,17 +770,17 @@ function renderPendingAlertBanner() {
   return `
     <div class="sf-alert-banner" role="region" aria-label="Incoming access request">
       <div class="sf-alert-left">
-        <span class="sf-beacon" aria-hidden="true"></span>
-        <span class="sf-alert-new">NEW</span>
-        <span class="sf-alert-copy">
-          <b class="sf-mono">${esc(first.agent)}</b> is requesting access to <b>${esc(boardLabel)}</b>${esc(more)}
+        <span class="sf-alert-icon" aria-hidden="true">${iconSvg("bell")}<span class="sf-beacon"></span></span>
+        <span class="sf-alert-text">
+          <span class="sf-alert-eyebrow">Incoming access request${esc(more)}</span>
+          <span class="sf-alert-copy"><b class="sf-mono">${esc(first.agent)}</b> wants to join <b>${esc(boardLabel)}</b></span>
         </span>
-        <span class="sf-alert-code" title="Match this code with the bot">
-          <span class="sf-alert-code-lbl">CODE</span>
-          <span class="sf-mono">${esc(first.userCode)}</span>
-        </span>
-        <span class="sf-mono sf-dim sf-small sf-nowrap" data-expires="${esc(first.expiresAt)}">${esc(timeLeft(first.expiresAt))}</span>
       </div>
+      <div class="sf-alert-code" title="Match this code with the bot">
+        <span class="sf-alert-code-lbl">Match code</span>
+        ${codeCells(first.userCode)}
+      </div>
+      <span class="sf-alert-ttl sf-mono sf-nowrap" data-expires="${esc(first.expiresAt)}">${esc(timeLeft(first.expiresAt))}</span>
       <div class="sf-alert-actions">
         <button type="button" class="btn" data-nav="access">Review &rarr;</button>
         <button type="button" class="btn btn-approve" data-approve-request="${esc(first.id)}" ${busy ? "disabled" : ""}>${CHECK_SVG}${busy ? "Approving…" : "Approve"}</button>
@@ -813,7 +844,7 @@ function renderGuestsRosterSection() {
                   </div>
                   <div class="sf-req-codebox" title="Verify this code matches the bot before approving">
                     <span class="sf-req-code-lbl">Match code</span>
-                    <span class="sf-req-code-val sf-mono">${esc(r.userCode)}</span>
+                    <span class="sf-req-code-val sf-mono">${codeCells(r.userCode)}</span>
                   </div>
                 </div>
                 <div class="sf-req-body">
@@ -2438,12 +2469,22 @@ function render() {
   if (state.authRequired) {
     root.innerHTML = `
       <div class="sf-auth-wrap">
-        <form class="sf-panel" id="auth-form">
-          <div style="display:flex;align-items:center;gap:8px;color:var(--ink)">${scoutMarkSvg()}<b style="font-size:14px;letter-spacing:-0.015em;color:var(--ink)">Scout</b><span class="sf-brand-sub">SVB</span></div>
-          <p class="sf-dim sf-small">Sign in with your console access token to manage boards, hooks, and guests.</p>
-          <input class="sf-input sf-mono" id="auth-token" type="password" placeholder="Console access token" required autocomplete="current-password" />
+        <form class="sf-panel sf-auth-card" id="auth-form">
+          <div class="sf-auth-brand">
+            <span class="sf-auth-mark">${scoutMarkSvg()}</span>
+            <span class="sf-auth-host sf-mono">${esc(location.host)}</span>
+          </div>
+          <div class="sf-auth-copy">
+            <h1>Sign in to Scout <span class="sf-brand-sub">SVB</span></h1>
+            <p>Use your console access token to manage boards, hooks, and guests.</p>
+          </div>
+          <label class="sf-auth-field">
+            <span class="sf-auth-lbl">Access token</span>
+            <input class="sf-input sf-mono" id="auth-token" type="password" placeholder="••••••••••••••••" required autocomplete="current-password" ${state.authError ? 'aria-invalid="true"' : ""} />
+          </label>
           ${state.authError ? `<p class="sf-err sf-small">${esc(state.authError)}</p>` : ""}
-          <button class="btn btn--primary" type="submit">Sign in</button>
+          <button class="btn btn--primary sf-auth-submit" type="submit">Sign in</button>
+          <p class="sf-auth-foot">${iconSvg("lock")}<span>Self-hosted on Vercel · token is kept in an HttpOnly cookie</span></p>
         </form>
       </div>
     `;
@@ -2520,8 +2561,7 @@ function render() {
           ${pendingCount ? `
             <button type="button" class="sf-notif-pill" data-nav="access" title="${pendingCount} incoming ${pendingCount === 1 ? "access request" : "access requests"} waiting for approval">
               <span class="sf-beacon" aria-hidden="true"></span>
-              ${iconSvg("bell")}
-              <span>${pendingCount} new ${pendingCount === 1 ? "request" : "requests"}</span>
+              <span class="sf-notif-text"><b>${pendingCount}</b> new ${pendingCount === 1 ? "request" : "requests"}</span>
             </button>
           ` : ""}
           ${state.demoMode && !IS_EMBED
