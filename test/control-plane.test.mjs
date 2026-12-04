@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isAuthorized } from "../lib/auth.mjs";
 import {
   getConsoleState,
+  listBoardMessages,
   resetLocalPoolForTests,
   updateChannelPolicy,
   updateHostState,
@@ -23,6 +24,7 @@ test("local @vercel/board mode boots two boards with validated schemas and conve
   assert.ok(schemaNames.has("scout-channels"));
   assert.ok(schemaNames.has("scout-host"));
   assert.ok(schemaNames.has("scout-team-defaults"));
+  assert.ok(schemaNames.has("scout-task"));
   const initialRev = general.manifestRevision;
   assert.ok(initialRev >= 1);
   assert.equal(general.hosts.find((h) => h.host === "studio-m4")?.converged, true);
@@ -66,6 +68,22 @@ test("local @vercel/board mode boots two boards with validated schemas and conve
   assert.ok(afterDefaults.board.teamDefaults.revision > prevDefaultsRev);
   assert.deepEqual(afterDefaults.board.teamDefaults.recommended, ["general", "scout/decisions", "scout/tasks"]);
   assert.equal(afterDefaults.board.controlMessages.length, initialControlCount);
+});
+
+test("scout/tasks exposes structured scout-task@1 task blocks and delivery replies", async () => {
+  resetLocalPoolForTests();
+  const initial = await getConsoleState(LOCAL_ENV);
+  const general = initial.boards.find((b) => b.name === "General");
+  const feed = await listBoardMessages({ boardId: general.id, channel: "scout/tasks" }, LOCAL_ENV);
+  assert.ok(feed.messages.length >= 2);
+  const root = feed.messages.find((m) => !m.re && m.task);
+  assert.ok(root);
+  assert.equal(root.task.taskId, "TSK-101");
+  assert.equal(root.task.status, "assigned");
+  assert.ok(!root.text.includes("```json#scout-task@1"));
+  const deliveryReply = feed.messages.find((m) => m.re === root.id && m.task?.status === "delivered");
+  assert.ok(deliveryReply);
+  assert.ok(deliveryReply.task.delivery?.checks?.includes("HTTP 200"));
 });
 
 test("optional CONSOLE_ACCESS_TOKEN protects API routes when configured", () => {

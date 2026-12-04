@@ -1204,3 +1204,282 @@ table.sf-inv .sf-num-col { text-align: right; }
 .sf-status-btn:hover {
   opacity: 0.8;
 }
+
+/* ── v0.3.8 specialized Task View (`scout-task@1` in #scout/tasks & feeds) ─── */
+.sf-task-view-pill {
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.sf-feed-list--tasks {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sf-task {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.sf-task[data-replying="true"] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+.sf-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--inset);
+}
+.sf-task-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.sf-task-id {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sf-task-prio {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 600 10px/1.3 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: color-mix(in srgb, var(--warn, #b45309) 14%, transparent);
+  color: var(--warn, #b45309);
+  border: 1px solid color-mix(in srgb, var(--warn, #b45309) 32%, transparent);
+}
+.sf-task-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 620;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.sf-task-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sf-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font: 600 11px/1.2 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+.sf-task-status[data-status="assigned"] {
+  color: var(--warn, #b45309);
+  border-color: color-mix(in srgb, var(--warn, #b45309) 38%, transparent);
+  background: color-mix(in srgb, var(--warn, #b45309) 10%, var(--surface));
+}
+.sf-task-status[data-status="received"],
+.sf-task-status[data-status="replied"] {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+.sf-task-status[data-status="delivered"] {
+  color: var(--ok, #15803d);
+  border-color: color-mix(in srgb, var(--ok, #15803d) 36%, transparent);
+  background: color-mix(in srgb, var(--ok, #15803d) 10%, var(--surface));
+}
+.sf-task-schema {
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.sf-task-route {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sf-task-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+}
+.sf-task-arrow {
+  color: var(--dim);
+}
+.sf-task-brief {
+  margin: 8px 16px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.sf-task-track {
+  list-style: none;
+  margin: 12px 16px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+}
+.sf-task-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sf-task-step + .sf-task-step {
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+.sf-task-step-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sf-task-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--surface);
+}
+.sf-task-step[data-state="done"] .sf-task-dot {
+  border-color: var(--ok, #15803d);
+  background: var(--ok, #15803d);
+  color: #fff;
+}
+.sf-task-step[data-state="current"] .sf-task-dot {
+  border-color: var(--warn, #b45309);
+  background: color-mix(in srgb, var(--warn, #b45309) 18%, var(--surface));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn, #b45309) 14%, transparent);
+}
+.sf-task-step-num {
+  font-size: 10px;
+  color: var(--dim);
+}
+.sf-task-step-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sf-task-step[data-state="pending"] .sf-task-step-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+.sf-task-step-meta {
+  padding-left: 22px;
+  font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sf-task-replies {
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--inset) 42%, var(--surface));
+}
+.sf-task-replies .sf-msg--reply {
+  padding: 9px 16px;
+}
+.sf-task-replies .sf-msg--reply + .sf-msg--reply {
+  border-top: 1px solid var(--line);
+}
+.sf-task-delivery {
+  margin: 0 16px 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ok, #15803d) 30%, var(--line));
+  background: color-mix(in srgb, var(--ok, #15803d) 6%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sf-task-delivery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sf-task-checks {
+  font-size: 11px;
+  color: var(--ok, #15803d);
+}
+.sf-task-delivery-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.sf-task-artifact {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-all;
+}
+.sf-task-artifact:hover {
+  color: var(--ink);
+}
+.sf-task-json {
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+.sf-task-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--inset);
+}
+@media (max-width: 780px) {
+  .sf-task-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sf-task-step + .sf-task-step {
+    padding-left: 0;
+    border-left: 0;
+  }
+}

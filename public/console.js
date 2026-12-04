@@ -146,6 +146,7 @@ const state = {
   feedReplyTo: null, // { key, id, author, text }
   feedSending: false,
   feedScrollBottom: false,
+  taskJsonOpen: {},
   hooksByBoard: {},
   hooksLoading: {},
   hooksErrors: {},
@@ -446,6 +447,200 @@ function threadMessages(messages) {
   return roots.map((r) => ({ root: r, replies: replies.get(r.id) || [] }));
 }
 
+function formatTaskBlockClient(summary, payload) {
+  return `${summary}\n\n\`\`\`json#scout-task@1\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+}
+
+function resolveTaskThread(root, replies) {
+  const base = root.task || {};
+  const requester = String(base.requester || root.author?.name || root.author?.handle || "agent");
+  const assignee = String(base.assignee || "operator");
+  let status = String(base.status || "assigned");
+  let receipt = base.receipt ? { ...base.receipt } : null;
+  let delivery = base.delivery ? { ...base.delivery } : null;
+  let replied = null;
+  let latestTask = { ...base };
+
+  for (const r of replies) {
+    const rAuthor = r.author?.name || r.author?.handle || "operator";
+    if (r.task) {
+      latestTask = { ...latestTask, ...r.task };
+      if (r.task.status) status = String(r.task.status);
+      if (r.task.receipt) {
+        receipt = { ...r.task.receipt, by: r.task.receipt.by || rAuthor, at: r.task.receipt.at || r.createdAt };
+      }
+      if (r.task.delivery) {
+        delivery = { ...r.task.delivery, deliveredAt: r.task.delivery.deliveredAt || r.createdAt };
+      }
+      if (r.task.status === "received" && !receipt) {
+        receipt = { by: rAuthor, at: r.createdAt, note: r.text || "Receipt confirmed" };
+      }
+      if (r.task.status === "replied") {
+        replied = { by: rAuthor, at: r.createdAt, text: r.text || "" };
+      }
+    } else {
+      const isHumanOrAssignee = rAuthor.toLowerCase() !== requester.toLowerCase();
+      if (isHumanOrAssignee) {
+        if (!receipt) receipt = { by: rAuthor, at: r.createdAt, note: "Acknowledged in thread" };
+        replied = { by: rAuthor, at: r.createdAt, text: r.text || "" };
+        if (status === "assigned" || status === "received" || status === "in_progress") {
+          status = "replied";
+        }
+      }
+    }
+  }
+
+  if (delivery && status !== "delivered") status = "delivered";
+  if (status === "delivered" && !receipt) {
+    receipt = { by: assignee, at: delivery?.deliveredAt || root.createdAt, note: "Picked up" };
+  }
+  if (status === "delivered" && !replied && replies.length > 0) {
+    const nonDeliveryReply = replies.find((r) => !r.task?.delivery);
+    if (nonDeliveryReply) {
+      replied = {
+        by: nonDeliveryReply.author?.name || nonDeliveryReply.author?.handle || assignee,
+        at: nonDeliveryReply.createdAt,
+        text: nonDeliveryReply.text || "",
+      };
+    }
+  }
+
+  const assignedDone = true;
+  const receivedDone = Boolean(receipt) || ["received", "in_progress", "replied", "delivered"].includes(status);
+  const repliedDone = Boolean(replied) || ["replied", "delivered"].includes(status);
+  const deliveredDone = status === "delivered" || Boolean(delivery);
+
+  const stages = [
+    {
+      num: "01",
+      label: "Assigned",
+      state: "done",
+      meta: `${requester} · ${clockTime(root.createdAt)}`,
+    },
+    {
+      num: "02",
+      label: "Received",
+      state: receivedDone ? "done" : "current",
+      meta: receivedDone ? `${receipt?.by || assignee} · ack` : `awaiting ${assignee}`,
+    },
+    {
+      num: "03",
+      label: "Replied",
+      state: repliedDone ? "done" : receivedDone ? "current" : "pending",
+      meta: repliedDone ? `${replied?.by || assignee} · ${clockTime(replied?.at || delivery?.deliveredAt || root.createdAt)}` : "pending reply",
+    },
+    {
+      num: "04",
+      label: "Delivered",
+      state: deliveredDone ? "done" : repliedDone ? "current" : "pending",
+      meta: deliveredDone ? (delivery?.checks ? delivery.checks.split("·").pop().trim() : "verified") : "awaiting delivery",
+    },
+  ];
+
+  return {
+    taskId: String(base.taskId || `TSK-${root.id}`),
+    title: String(base.title || root.text || "Untitled task"),
+    summary: String(root.text || base.summary || ""),
+    requester,
+    assignee,
+    priority: String(base.priority || "normal"),
+    status,
+    receipt,
+    replied,
+    delivery,
+    stages,
+    latestTask,
+  };
+}
+
+function taskStatusLabel(status) {
+  if (status === "delivered") return "Delivered";
+  if (status === "replied") return "Replied";
+  if (status === "in_progress") return "In progress";
+  if (status === "received") return "Received";
+  if (status === "blocked") return "Blocked";
+  return "Assigned";
+}
+
+function renderTaskThread(thread) {
+  const { root, replies } = thread;
+  const info = resolveTaskThread(root, replies);
+  const reqBadge = authorBadge(root.author);
+  const jsonOpen = Boolean(state.taskJsonOpen[root.id]);
+  const isReplying = state.feedReplyTo?.id === root.id;
+  const statusKind = info.status === "delivered" ? "delivered" : info.status === "replied" ? "replied" : info.status === "received" || info.status === "in_progress" ? "received" : "assigned";
+  const canAck = info.status === "assigned";
+
+  return `
+    <article class="sf-task" data-task-id="${esc(info.taskId)}" data-msg-id="${esc(root.id)}" data-status="${esc(statusKind)}" data-replying="${isReplying}">
+      <header class="sf-task-head">
+        <div class="sf-task-title-row">
+          <span class="sf-task-id sf-mono">${esc(info.taskId)}</span>
+          ${info.priority === "high" || info.priority === "urgent" ? `<span class="sf-task-prio" data-prio="${esc(info.priority)}">${esc(info.priority)}</span>` : ""}
+          <h3 class="sf-task-title">${esc(info.title)}</h3>
+        </div>
+        <div class="sf-task-badges">
+          <span class="sf-task-status" data-status="${esc(statusKind)}">${info.status === "delivered" ? CHECK_SVG : ""}${esc(taskStatusLabel(info.status))}</span>
+          <span class="sf-task-schema sf-mono">scout-task@1</span>
+        </div>
+      </header>
+
+      <div class="sf-task-route">
+        <span class="sf-task-actor"><b>${esc(info.requester)}</b> <span class="sf-msg-badge" data-kind="${esc(reqBadge)}">${esc(reqBadge)}</span></span>
+        <span class="sf-task-arrow" aria-hidden="true">→</span>
+        <span class="sf-task-actor sf-mono">${esc(info.assignee)}</span>
+        <span class="sf-sep">·</span>
+        <time class="sf-msg-time">${esc(clockTime(root.createdAt))}<span class="sf-msg-ago"> · ${esc(ago(root.createdAt))}</span></time>
+      </div>
+
+      ${info.summary ? `<p class="sf-task-brief">${esc(info.summary)}</p>` : ""}
+
+      <ol class="sf-task-track" aria-label="Task lifecycle">
+        ${info.stages.map((st) => `
+          <li class="sf-task-step" data-state="${esc(st.state)}">
+            <div class="sf-task-step-top">
+              <span class="sf-task-dot" aria-hidden="true">${st.state === "done" ? CHECK_SVG : ""}</span>
+              <span class="sf-task-step-num sf-mono">${esc(st.num)}</span>
+              <span class="sf-task-step-label">${esc(st.label)}</span>
+            </div>
+            <div class="sf-task-step-meta sf-mono">${esc(st.meta)}</div>
+          </li>
+        `).join("")}
+      </ol>
+
+      ${replies.length ? `
+        <div class="sf-task-replies">
+          ${replies.map((r) => renderFeedMessage(r, { reply: true })).join("")}
+        </div>
+      ` : ""}
+
+      ${info.delivery ? `
+        <div class="sf-task-delivery">
+          <div class="sf-task-delivery-head">
+            <span class="sf-ok-tag">${CHECK_SVG}Delivery verified</span>
+            ${info.delivery.checks ? `<span class="sf-task-checks sf-mono">${esc(info.delivery.checks)}</span>` : ""}
+          </div>
+          ${info.delivery.summary ? `<p class="sf-task-delivery-summary">${esc(info.delivery.summary)}</p>` : ""}
+          ${info.delivery.artifactUrl && /^https?:\/\//i.test(info.delivery.artifactUrl) ? `
+            <a class="sf-task-artifact sf-mono" href="${esc(info.delivery.artifactUrl)}" target="_blank" rel="noopener">${esc(info.delivery.artifactUrl)} ↗</a>
+          ` : ""}
+        </div>
+      ` : ""}
+
+      ${jsonOpen ? `
+        <pre class="sf-task-json sf-mono">${esc(JSON.stringify(info.latestTask, null, 2))}</pre>
+      ` : ""}
+
+      <footer class="sf-task-foot">
+        ${canAck ? `<button type="button" class="btn" data-task-ack="${esc(root.id)}">Acknowledge receipt</button>` : ""}
+        <button type="button" class="btn ${info.status === "delivered" ? "" : "btn-primary"}" data-reply-msg="${esc(root.id)}">Reply to task</button>
+        <span class="sf-spacer"></span>
+        <button type="button" class="btn btn--ghost sf-mono" data-task-json="${esc(root.id)}" aria-pressed="${jsonOpen}">${jsonOpen ? "Hide JSON" : "scout-task@1"}</button>
+      </footer>
+    </article>
+  `;
+}
+
 function renderFeed(board) {
   const channels = feedChannels(board);
   const ch = feedChannelFor(board);
@@ -453,6 +648,10 @@ function renderFeed(board) {
   const messages = state.feedCache[key];
   const err = state.feedErrors[key];
   const threads = messages ? threadMessages(messages) : [];
+  const taskThreads = threads.filter((t) => Boolean(t.root.task));
+  const isTasksChannel = ch === "scout/tasks" || taskThreads.length > 0;
+  const openTasks = taskThreads.filter((t) => resolveTaskThread(t.root, t.replies).status !== "delivered").length;
+  const deliveredTasks = taskThreads.length - openTasks;
   const reply = state.feedReplyTo && state.feedReplyTo.key === key ? state.feedReplyTo : null;
   const snippet = reply ? (reply.text.length > 64 ? `${reply.text.slice(0, 64).trim()}…` : reply.text) : "";
   const countFor = (c) => {
@@ -473,15 +672,20 @@ function renderFeed(board) {
       <section class="sf-feed-main" aria-label="# ${esc(ch)}">
         <header class="sf-feed-head">
           <span class="sf-feed-title"><b># ${esc(ch)}</b><span class="sf-sep">·</span><span class="sf-dim">${esc(board.name)}</span></span>
+          ${isTasksChannel ? `<span class="sf-task-view-pill sf-mono">Task View · scout-task@1</span>` : ""}
           <span class="sf-spacer"></span>
-          <span class="sf-mono sf-dim sf-small sf-feed-count">${messages ? `${messages.length} msg` : ""}</span>
+          <span class="sf-mono sf-dim sf-small sf-feed-count">
+            ${isTasksChannel && taskThreads.length
+              ? `${openTasks} active · ${deliveredTasks} delivered`
+              : messages ? `${messages.length} msg` : ""}
+          </span>
           <button type="button" class="btn btn--ghost sf-feed-refresh" data-feed-refresh="1" ${state.feedLoading[key] ? "disabled" : ""}>Refresh</button>
         </header>
-        <div class="sf-feed-list" id="sf-feed-list">
+        <div class="sf-feed-list${isTasksChannel ? " sf-feed-list--tasks" : ""}" id="sf-feed-list">
           ${err ? `<div class="sf-feed-empty sf-err">${esc(err)}</div>`
             : !messages ? `<div class="sf-feed-empty sf-dim">Loading # ${esc(ch)}…</div>`
             : threads.length === 0 ? `<div class="sf-feed-empty"><b>No messages in # ${esc(ch)} yet.</b><span class="sf-dim">Say hello below. Guests and hosts on ${esc(board.name)} see it on their next wake.</span></div>`
-            : threads.map((t) => `
+            : threads.map((t) => t.root.task ? renderTaskThread(t) : `
               <div class="sf-thread">
                 ${renderFeedMessage(t.root)}
                 ${t.replies.length ? `<div class="sf-thread-replies">${t.replies.map((r) => renderFeedMessage(r, { reply: true })).join("")}</div>` : ""}
@@ -2728,9 +2932,48 @@ function wireFeedAndRequests(board) {
       const id = el.getAttribute("data-reply-msg");
       const m = (state.feedCache[key] || []).find((x) => x.id === id);
       if (!m) return;
-      state.feedReplyTo = { key, id, author: m.author?.name || m.author?.handle || "message", text: String(m.text || "").replace(/\s+/g, " ") };
+      state.feedReplyTo = { key, id, author: m.author?.name || m.author?.handle || "message", text: String(m.task?.title || m.text || "").replace(/\s+/g, " ") };
       state.feedFocus = true;
       render();
+    });
+  }
+  for (const el of document.querySelectorAll("[data-task-json]")) {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-task-json");
+      state.taskJsonOpen[id] = !state.taskJsonOpen[id];
+      render();
+    });
+  }
+  for (const el of document.querySelectorAll("[data-task-ack]")) {
+    el.addEventListener("click", async () => {
+      const id = el.getAttribute("data-task-ack");
+      const m = (state.feedCache[key] || []).find((x) => x.id === id);
+      if (!m || !m.task) return;
+      el.disabled = true;
+      try {
+        const ackPayload = {
+          taskId: m.task.taskId || `TSK-${m.id}`,
+          title: m.task.title || m.text || "Task",
+          status: "received",
+          requester: m.task.requester || m.author?.name || "agent",
+          assignee: m.task.assignee || "operator",
+          receipt: {
+            by: "client",
+            at: new Date().toISOString(),
+            note: "Received in SVB console",
+          },
+        };
+        await sendFeed(board, {
+          action: "reply",
+          messageId: id,
+          text: formatTaskBlockClient(`Acknowledged receipt of ${ackPayload.taskId}.`, ackPayload),
+        });
+        showToast(`Receipt sent for ${ackPayload.taskId}.`);
+        render();
+      } catch (err) {
+        el.disabled = false;
+        showToast(err?.message || "Could not acknowledge task.");
+      }
     });
   }
   document.querySelector("[data-reply-cancel]")?.addEventListener("click", () => {
