@@ -1223,6 +1223,7 @@ table.sf-inv .sf-num-col { text-align: right; }
   gap: 14px;
 }
 .sf-task {
+  flex: none;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: var(--surface);
@@ -1333,7 +1334,8 @@ table.sf-inv .sf-num-col { text-align: right; }
   color: var(--dim);
 }
 .sf-task-brief {
-  margin: 8px 16px 0;
+  margin: 0;
+  padding: 8px 16px 0;
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink);
