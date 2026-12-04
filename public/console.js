@@ -42,6 +42,7 @@ const ICONS = {
   sidebar: `<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6.2 2.5v11"/>`,
   inspector: `<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M9.8 2.5v11"/>`,
   theme: `<circle cx="8" cy="8" r="3.5"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>`,
+  bell: `<path d="M8 2a3.8 3.8 0 0 0-3.8 3.8v2.5c0 .7-.3 1.4-.8 1.9l-.6.6h10.4l-.6-.6a2.6 2.6 0 0 1-.8-1.9V5.8A3.8 3.8 0 0 0 8 2Z"/><path d="M6.4 12.8a1.7 1.7 0 0 0 3.2 0"/>`,
   close: `<path d="m4 4 8 8M12 4l-8 8"/>`,
 };
 
@@ -710,6 +711,53 @@ function renderFeed(board) {
   `;
 }
 
+function parseScopeChips(req) {
+  const rawCan = String(req?.can || "").trim();
+  if (rawCan) {
+    const parts = rawCan.split(";").map((s) => s.trim()).filter(Boolean);
+    const chips = parts.map((part) => {
+      const eq = part.indexOf("=");
+      if (eq === -1) return { channel: part, perms: "" };
+      const ch = part.slice(0, eq).trim().replace(/^#/, "");
+      const perms = part.slice(eq + 1).trim().split(",").map((p) => p.trim()).filter(Boolean).join(" · ");
+      return { channel: ch ? `#${ch}` : "*", perms };
+    });
+    if (chips.length) return chips;
+  }
+  const channels = Array.isArray(req?.channels) ? req.channels.filter(Boolean) : [];
+  if (channels.length) return channels.map((c) => ({ channel: `#${String(c).replace(/^#/, "")}`, perms: "read · post" }));
+  return [{ channel: "#general", perms: "read · post" }];
+}
+
+function renderPendingAlertBanner() {
+  const pending = pendingRequests();
+  if (!pending.length || state.page === "access") return "";
+  const first = pending[0];
+  const busy = state.busyKey === `req:${first.id}`;
+  const boardLabel = (first.boards || []).join(", ") || "General";
+  const more = pending.length > 1 ? ` +${pending.length - 1} more` : "";
+  return `
+    <div class="sf-alert-banner" role="region" aria-label="Incoming access request">
+      <div class="sf-alert-left">
+        <span class="sf-beacon" aria-hidden="true"></span>
+        <span class="sf-alert-new">NEW</span>
+        <span class="sf-alert-copy">
+          <b class="sf-mono">${esc(first.agent)}</b> is requesting access to <b>${esc(boardLabel)}</b>${esc(more)}
+        </span>
+        <span class="sf-alert-code" title="Match this code with the bot">
+          <span class="sf-alert-code-lbl">CODE</span>
+          <span class="sf-mono">${esc(first.userCode)}</span>
+        </span>
+        <span class="sf-mono sf-dim sf-small sf-nowrap" data-expires="${esc(first.expiresAt)}">${esc(timeLeft(first.expiresAt))}</span>
+      </div>
+      <div class="sf-alert-actions">
+        <button type="button" class="btn" data-nav="access">Review &rarr;</button>
+        <button type="button" class="btn btn-approve" data-approve-request="${esc(first.id)}" ${busy ? "disabled" : ""}>${CHECK_SVG}${busy ? "Approving…" : "Approve"}</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderGuestsRosterSection() {
   const pending = pendingRequests();
   const activeGuests = (state.guestIdentities || [])
@@ -729,41 +777,74 @@ function renderGuestsRosterSection() {
       <div class="sf-controls">
         <h2 class="sf-h2">
           <span class="sf-num">01</span>Guests &amp; machines
-          ${pending.length ? `<span class="sf-pend-count">${pending.length} pending</span>` : ""}
+          ${pending.length ? `<span class="sf-pend-count"><span class="sf-beacon" aria-hidden="true"></span>${pending.length} new ${pending.length === 1 ? "request" : "requests"}</span>` : ""}
         </h2>
         <span class="sf-dim sf-small">${activeGuests.length} active${awaitingClaim.length ? ` · ${awaitingClaim.length} waiting for poll` : ""}</span>
       </div>
+      ${pending.length ? `
+        <div class="sf-incoming-list">
+          ${pending.map((r) => {
+            const busy = state.busyKey === `req:${r.id}`;
+            const boardLabel = (r.boards || []).join(", ") || "General";
+            const kindLabel = r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP";
+            const flowLabel = r.kind === "dpop" ? "DPoP Device Flow" : "MCP Device Flow";
+            const initial = String(r.agent || "B").trim().slice(0, 1).toUpperCase();
+            const scopeChips = parseScopeChips(r);
+            return `
+              <div class="sf-req sf-req--incoming" data-request-id="${esc(r.id)}">
+                <div class="sf-req-eyebrow-row">
+                  <span class="sf-req-new-badge"><span class="sf-beacon" aria-hidden="true"></span>New access request</span>
+                  <span class="sf-tag">${esc(kindLabel)}</span>
+                  <span class="sf-spacer"></span>
+                  <span class="sf-mono sf-dim sf-small sf-nowrap" data-expires="${esc(r.expiresAt)}">${esc(timeLeft(r.expiresAt))}</span>
+                </div>
+                <div class="sf-req-head sf-req-hero">
+                  <div class="sf-req-who">
+                    <span class="sf-req-avatar" aria-hidden="true">${esc(initial)}</span>
+                    <div class="sf-req-who-text">
+                      <div class="sf-req-title-row">
+                        <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
+                        <span class="sf-dim sf-small">wants to join <b>${esc(boardLabel)}</b> via ${esc(flowLabel)}</span>
+                      </div>
+                      <div class="sf-req-sub sf-dim sf-small">
+                        <span class="sf-mono">${esc(r.host)}</span>${r.note ? ` · ${esc(r.note)}` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="sf-req-codebox" title="Verify this code matches the bot before approving">
+                    <span class="sf-req-code-lbl">Match code</span>
+                    <span class="sf-req-code-val sf-mono">${esc(r.userCode)}</span>
+                  </div>
+                </div>
+                <div class="sf-req-body">
+                  <div class="sf-req-body-in">
+                    <div class="sf-req-scopes">
+                      <span class="sf-req-scopes-lbl">Requested scope</span>
+                      <div class="sf-req-chips">
+                        ${scopeChips.map((c) => `
+                          <span class="sf-scope-chip">
+                            <b class="sf-mono">${esc(c.channel)}</b>${c.perms ? `<span class="sf-scope-perms">${esc(c.perms)}</span>` : ""}
+                          </span>
+                        `).join("")}
+                        ${r.webhookUrl ? `<span class="sf-scope-chip sf-scope-chip--hook" title="${esc(r.webhookUrl)}"><b class="sf-mono">webhook</b><span class="sf-scope-perms">wake hook</span></span>` : ""}
+                      </div>
+                    </div>
+                    <div class="sf-req-foot">
+                      <span class="sf-req-hint">Verify the code matches your bot · Scoped lease with zero Vercel login</span>
+                      <div class="sf-req-actions">
+                        <button type="button" class="btn" data-deny-request="${esc(r.id)}" ${busy ? "disabled" : ""}>Deny</button>
+                        <button type="button" class="btn btn-approve" data-approve-request="${esc(r.id)}" ${busy ? "disabled" : ""}>${CHECK_SVG}${busy ? "Approving…" : "Approve access"}</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      ` : ""}
+      ${(awaitingClaim.length || activeGuests.length || !pending.length) ? `
       <div class="sf-stack">
-        ${pending.map((r) => {
-          const busy = state.busyKey === `req:${r.id}`;
-          return `
-            <div class="sf-req" data-request-id="${esc(r.id)}">
-              <div class="sf-req-head">
-                <b class="sf-guest-name sf-mono">${esc(r.agent)}</b>
-                <span class="sf-pend-tag">pending</span>
-                <span class="sf-invite-code sf-req-code">${esc(r.userCode)}</span>
-                <span class="sf-mono sf-dim sf-small sf-nowrap" data-expires="${esc(r.expiresAt)}">${esc(timeLeft(r.expiresAt))}</span>
-                <span class="sf-spacer"></span>
-                <div class="sf-req-actions">
-                  <button type="button" class="btn" data-deny-request="${esc(r.id)}" ${busy ? "disabled" : ""}>Deny</button>
-                  <button type="button" class="btn btn-primary" data-approve-request="${esc(r.id)}" ${busy ? "disabled" : ""}>${busy ? "Approving…" : "Approve"}</button>
-                </div>
-              </div>
-              <div class="sf-req-body">
-                <div class="sf-req-body-in">
-                  <dl class="sf-req-grid">
-                    <dt>Host</dt><dd class="sf-mono">${esc(r.host)}</dd>
-                    <dt>Kind</dt><dd>${esc(r.kind === "dpop" ? "machine · DPoP" : "assistant · MCP")}</dd>
-                    <dt>Boards</dt><dd>${esc((r.boards || []).join(", ") || "default board")}</dd>
-                    <dt>Scope</dt><dd class="sf-mono sf-wrap">${esc(r.can || (r.channels || []).join(", ") || "general")}</dd>
-                    ${r.note ? `<dt>Note</dt><dd class="sf-wrap">${esc(r.note)}</dd>` : ""}
-                    ${r.webhookUrl ? `<dt>Webhook</dt><dd class="sf-mono sf-trunc" title="${esc(r.webhookUrl)}">${esc(r.webhookUrl)}</dd>` : ""}
-                  </dl>
-                </div>
-              </div>
-            </div>
-          `;
-        }).join("")}
         ${awaitingClaim.map((r) => {
           const host = r.enrolledHost || r.host;
           const boardLabel = (r.boards || []).join(", ") || "General";
@@ -827,6 +908,7 @@ function renderGuestsRosterSection() {
           </div>
         ` : ""}
       </div>
+      ` : ""}
     </section>
   `;
 }
@@ -2435,6 +2517,13 @@ function render() {
         </button>
 
         <div class="sf-top-right">
+          ${pendingCount ? `
+            <button type="button" class="sf-notif-pill" data-nav="access" title="${pendingCount} incoming ${pendingCount === 1 ? "access request" : "access requests"} waiting for approval">
+              <span class="sf-beacon" aria-hidden="true"></span>
+              ${iconSvg("bell")}
+              <span>${pendingCount} new ${pendingCount === 1 ? "request" : "requests"}</span>
+            </button>
+          ` : ""}
           ${state.demoMode && !IS_EMBED
             ? `<a class="btn btn-primary" href="https://openscout.app/svb#deploy" target="_blank" rel="noopener" title="Ephemeral in-memory @vercel/board sandbox; outbound hooks are simulated" style="text-decoration:none;height:26px;padding:0 10px;font-size:11.5px;">Deploy ↗</a>`
             : state.demoMode && IS_EMBED
@@ -2484,6 +2573,7 @@ function render() {
           </div>
           <div class="sf-scroll-body">
             ${state.error ? `<div class="sf-panel sf-err" style="margin-bottom:14px">${esc(state.error)}</div>` : ""}
+            ${!state.loading ? renderPendingAlertBanner() : ""}
             ${state.loading ? `<p class="sf-dim sf-small">Loading fleet &amp; boards…</p>` : (
               state.page === "overview" ? renderOverviewPage(board, computers)
                 : state.page === "hosts" ? renderHostsPage(board, computers)
